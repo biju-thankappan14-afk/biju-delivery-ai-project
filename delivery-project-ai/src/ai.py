@@ -2,35 +2,63 @@ import os
 import re
 from pathlib import Path
 
-def get_openai_api_key():
-    key = os.getenv("OPENAI_API_KEY", "").strip()
-    if key:
-        return key
-    try:
-        import streamlit as st
-        return str(st.secrets.get("OPENAI_API_KEY", "")).strip()
-    except Exception:
-        return ""
+
+def active_provider():
+    """Select the explicitly requested provider, then configured credentials."""
+    requested = os.getenv("AI_PROVIDER", "").strip().lower()
+    if requested in {"gemini", "google", "google gemini"}:
+        return "Google Gemini"
+    if requested == "openai":
+        return "OpenAI"
+    if os.getenv("GEMINI_API_KEY", "").strip():
+        return "Google Gemini"
+    if os.getenv("OPENAI_API_KEY", "").strip():
+        return "OpenAI"
+    return "Demo"
+
+
+def _gemini_generate(prompt, system):
+    from google import genai
+    from google.genai import types
+
+    client = genai.Client(api_key=os.getenv("GEMINI_API_KEY", "").strip())
+    model = os.getenv("GEMINI_MODEL", "gemini-3.8-flash").strip()
+    response = client.models.generate_content(
+        model=model,
+        contents=prompt,
+        config=types.GenerateContentConfig(system_instruction=system),
+    )
+    return response.text or "Gemini returned an empty response."
 
 
 def _openai_generate(prompt, system):
     from openai import OpenAI
-    client = OpenAI(api_key=get_openai_api_key())
+
+    client = OpenAI(api_key=os.getenv("OPENAI_API_KEY", "").strip())
     model = os.getenv("OPENAI_MODEL", "gpt-4.1-mini")
-    response = client.chat.completions.create(
+    response = client.responses.create(
         model=model,
-        messages=[{"role":"system","content":system},{"role":"user","content":prompt}],
-        temperature=0.3
+        instructions=system,
+        input=prompt,
     )
-    return response.choices[0].message.content
+    return response.output_text
+
 
 def generate_text(prompt, system="You are a pragmatic management consultant and project delivery advisor."):
-    if get_openai_api_key():
+    provider = active_provider()
+    if provider == "Google Gemini":
+        try:
+            return _gemini_generate(prompt, system)
+        except Exception as exc:
+            return (f"AI provider error (Google Gemini): {exc}\n\n"
+                    "Check GEMINI_API_KEY, GEMINI_MODEL and your Google AI Studio API access.")
+    if provider == "OpenAI":
         try:
             return _openai_generate(prompt, system)
         except Exception as exc:
-            return f"AI provider error: {exc}\n\nPlease verify your API key, model access and network connection."
+            return f"AI provider error (OpenAI): {exc}\n\nCheck OPENAI_API_KEY, model access and network connection."
     return None
+
 
 def extract_text(path):
     path = Path(path)
@@ -50,22 +78,23 @@ def extract_text(path):
         return f"Document extraction failed: {exc}"
     return ""
 
+
 def _tokens(text):
     return set(re.findall(r"[a-zA-Z0-9]{3,}", text.lower()))
+
 
 def answer_from_documents(question, docs):
     q = _tokens(question)
     ranked = []
     for d in docs:
         content = d["content"]
-        # Simple paragraph retrieval for the MVP; replace with embeddings/vector search later.
         chunks = [x.strip() for x in re.split(r"\n{1,}|(?<=[.!?])\s+", content) if len(x.strip()) > 30]
         for chunk in chunks:
             overlap = len(q & _tokens(chunk))
             if overlap:
                 ranked.append((overlap, d["filename"], chunk))
     ranked.sort(reverse=True)
-    context = "\n".join(f"- [{name}] {chunk}" for _,name,chunk in ranked[:8])
+    context = "\n".join(f"- [{name}] {chunk}" for _, name, chunk in ranked[:8])
     if not context:
         context = "\n".join(f"- [{d['filename']}] {d['content'][:1200]}" for d in docs[:3])
     prompt = f"""Answer the user's question using only the supplied project-document excerpts.
@@ -81,6 +110,6 @@ DOCUMENT EXCERPTS:
     if answer:
         return answer
     return ("**Demo-mode retrieval results**\n\n"
-            "No OpenAI API key is configured, so this is a keyword-based evidence preview rather than an AI-generated answer.\n\n"
+            "No AI provider is configured, so this is a keyword-based evidence preview rather than an AI-generated answer.\n\n"
             f"**Question:** {question}\n\n**Relevant excerpts:**\n{context}\n\n"
-            "Add an OpenAI API key to enable synthesized answers with source-aware reasoning.")
+            "Configure Gemini or OpenAI in the .env file to enable synthesized answers.")

@@ -1,6 +1,8 @@
 import os
 import json
 import sqlite3
+import re
+import io
 from datetime import date, datetime
 from pathlib import Path
 
@@ -8,16 +10,14 @@ import pandas as pd
 import streamlit as st
 from dotenv import load_dotenv
 
-from src.db import init_db, list_projects, create_project, get_project, update_project
-from src.ai import generate_text, answer_from_documents, extract_text
-from src.deliverables import build_project_plan, build_raid, build_consulting_analysis, build_status_report
-from src.ai import get_openai_api_key
-from src.reporting import REPORT_TYPES, generate_project_report
-from src.report_exports import markdown_to_pdf, markdown_to_docx
-from src.db import save_report, list_reports, update_report_status, update_report_content
+ROOT = Path(__file__).resolve().parent
+load_dotenv(ROOT / ".env", override=True)
 
-load_dotenv()
-ROOT = Path(__file__).parent
+from src.db import init_db, list_projects, create_project, get_project, update_project
+from src.ai import generate_text, answer_from_documents, extract_text, active_provider
+from src.deliverables import build_project_plan, build_raid, build_consulting_analysis, build_status_report
+from src.reporting import build_report_charts
+
 UPLOAD_DIR = ROOT / "data" / "uploads"
 UPLOAD_DIR.mkdir(parents=True, exist_ok=True)
 
@@ -36,8 +36,13 @@ st.markdown("""
 
 st.sidebar.title("🧭 DeliveryPilot AI")
 st.sidebar.caption("Consulting & Project Delivery Copilot")
-mode = "AI mode" if get_openai_api_key() else "Demo mode"
+provider_name = active_provider()
+mode = f"{provider_name} mode" if provider_name != "Demo" else "Demo mode"
 st.sidebar.success(f"Running in {mode}")
+if provider_name == "Google Gemini":
+    st.sidebar.caption(f"Gemini model: {os.getenv('GEMINI_MODEL', 'gemini-3.8-flash')}")
+elif provider_name == "OpenAI":
+    st.sidebar.caption("OpenAI provider selected")
 page = st.sidebar.radio("Workspace", [
     "Overview", "Projects", "Consulting Assistant", "Project Planner",
     "Document Intelligence", "RAID Manager", "Executive Reporting"
@@ -56,6 +61,135 @@ def project_selector(key="selected_project"):
 
 def show_download(text, filename, label="Download as Markdown"):
     st.download_button(label, data=text.encode("utf-8"), file_name=filename, mime="text/markdown")
+
+
+def report_to_docx(markdown_text, title, chart_data=None):
+    from docx import Document
+    from docx.shared import Inches, Pt, RGBColor
+    from docx.enum.text import WD_ALIGN_PARAGRAPH
+
+    doc = Document()
+    section = doc.sections[0]
+    section.top_margin = Inches(0.6)
+    section.bottom_margin = Inches(0.6)
+    heading = doc.add_heading(title, 0)
+    heading.alignment = WD_ALIGN_PARAGRAPH.CENTER
+    for run in heading.runs:
+        run.font.color.rgb = RGBColor(23, 50, 77)
+
+    charts = build_report_charts(chart_data or {}) if chart_data else {}
+    for key, caption in [("progress", "Planned versus actual progress"),
+                         ("tasks", "Task status distribution"),
+                         ("raid", "Open RAID item distribution")]:
+        if key in charts:
+            doc.add_paragraph(caption, style="Caption")
+            doc.add_picture(io.BytesIO(charts[key]), width=Inches(5.8))
+
+    for line in markdown_text.splitlines():
+        line = line.strip()
+        if not line:
+            continue
+        if line.startswith("# "):
+            doc.add_heading(line[2:], level=1)
+        elif line.startswith("## "):
+            doc.add_heading(line[3:], level=2)
+        elif line.startswith("### "):
+            doc.add_heading(line[4:], level=3)
+        elif line.startswith(("- ", "* ")):
+            doc.add_paragraph(line[2:], style="List Bullet")
+        elif re.match(r"^\d+[.)]\s", line):
+            doc.add_paragraph(re.sub(r"^\d+[.)]\s", "", line), style="List Number")
+        elif line.startswith("|"):
+            doc.add_paragraph(line.replace("|", "  |  "))
+        else:
+            doc.add_paragraph(line.replace("**", "").replace("`", ""))
+    output = io.BytesIO()
+    doc.save(output)
+    return output.getvalue()
+
+
+def report_to_pdf(markdown_text, title, chart_data=None):
+    from reportlab.lib import colors
+    from reportlab.lib.pagesizes import A4
+    from reportlab.lib.styles import getSampleStyleSheet, ParagraphStyle
+    from reportlab.lib.units import mm
+    from reportlab.platypus import (SimpleDocTemplate, Paragraph, Spacer, HRFlowable,
+                                    Image, Table, TableStyle, PageBreak, KeepTogether)
+    from xml.sax.saxutils import escape
+
+    output = io.BytesIO()
+    doc = SimpleDocTemplate(output, pagesize=A4, rightMargin=17*mm, leftMargin=17*mm,
+                            topMargin=16*mm, bottomMargin=16*mm)
+    styles = getSampleStyleSheet()
+    styles.add(ParagraphStyle(name="ReportTitleDP", parent=styles["Title"],
+                              textColor=colors.HexColor("#17324d"), fontSize=23,
+                              leading=27, spaceAfter=10))
+    styles.add(ParagraphStyle(name="ReportH2DP", parent=styles["Heading2"],
+                              textColor=colors.HexColor("#245b82"), spaceBefore=11,
+                              spaceAfter=5))
+    styles.add(ParagraphStyle(name="SmallDP", parent=styles["BodyText"],
+                              fontSize=8, leading=10))
+    story = [
+        Paragraph(escape(title), styles["ReportTitleDP"]),
+        Paragraph("DELIVERYPILOT AI  |  PROJECT DELIVERY REPORT", styles["SmallDP"]),
+        Spacer(1, 7),
+        HRFlowable(width="100%", color=colors.HexColor("#16A36A"), thickness=2),
+        Spacer(1, 12),
+    ]
+
+    charts = build_report_charts(chart_data or {}) if chart_data else {}
+    if charts:
+        story.append(Paragraph("Project dashboard", styles["ReportH2DP"]))
+        if "progress" in charts:
+            story.append(Image(io.BytesIO(charts["progress"]), width=165*mm, height=64*mm))
+        pie_images = []
+        for key in ("tasks", "raid"):
+            if key in charts:
+                pie_images.append(Image(io.BytesIO(charts[key]), width=79*mm, height=50*mm))
+        if len(pie_images) == 2:
+            chart_table = Table([[pie_images[0], pie_images[1]]], colWidths=[83*mm, 83*mm])
+            chart_table.setStyle(TableStyle([
+                ("VALIGN", (0, 0), (-1, -1), "MIDDLE"),
+                ("LEFTPADDING", (0, 0), (-1, -1), 0),
+                ("RIGHTPADDING", (0, 0), (-1, -1), 2),
+                ("TOPPADDING", (0, 0), (-1, -1), 4),
+                ("BOTTOMPADDING", (0, 0), (-1, -1), 4),
+            ]))
+            story.append(chart_table)
+        elif pie_images:
+            story.append(pie_images[0])
+        story.append(Spacer(1, 8))
+
+    for line in markdown_text.splitlines():
+        line = line.strip()
+        if not line:
+            story.append(Spacer(1, 4))
+            continue
+        clean = escape(line.replace("**", "").replace("`", ""))
+        if line.startswith("# "):
+            story.append(Paragraph(escape(line[2:]), styles["Heading1"]))
+        elif line.startswith("## "):
+            story.append(Paragraph(escape(line[3:]), styles["ReportH2DP"]))
+        elif line.startswith("### "):
+            story.append(Paragraph(escape(line[4:]), styles["Heading3"]))
+        elif line.startswith(("- ", "* ")):
+            story.append(Paragraph("&#8226; " + escape(line[2:]), styles["BodyText"]))
+        elif line.startswith("|"):
+            story.append(Paragraph(clean.replace("|", " &nbsp; | &nbsp; "), styles["SmallDP"]))
+        else:
+            story.append(Paragraph(clean, styles["BodyText"]))
+        story.append(Spacer(1, 3))
+
+    def add_page_number(canvas, document):
+        canvas.saveState()
+        canvas.setFont("Helvetica", 8)
+        canvas.setFillColor(colors.HexColor("#667788"))
+        canvas.drawString(17*mm, 9*mm, "DeliveryPilot AI · Confidential project report")
+        canvas.drawRightString(A4[0] - 17*mm, 9*mm, f"Page {document.page}")
+        canvas.restoreState()
+
+    doc.build(story, onFirstPage=add_page_number, onLaterPages=add_page_number)
+    return output.getvalue()
 
 if page == "Overview":
     st.markdown('<div class="hero"><h1>DeliveryPilot AI</h1><p>Your AI workspace for consulting, planning and project delivery governance.</p></div>', unsafe_allow_html=True)
@@ -225,86 +359,97 @@ elif page == "RAID Manager":
         st.info("Create or select a project first.")
 
 elif page == "Executive Reporting":
-    st.title("📊 AI Executive Reporting")
-    st.caption("Generate weekly, monthly and steering committee reports from project facts, then review and approve before circulation.")
+    st.title("📊 Executive Reporting")
+    st.caption("Generate an executive-ready report with charts based on project data you enter. Review all content before sharing.")
     project = project_selector("report_project")
     if project:
-        st.info("Reports use the selected project's saved details plus the reporting-period inputs below. Missing information is labelled rather than invented.")
+        report_type = st.selectbox(
+            "Report type",
+            ["Weekly Status Report", "Monthly Executive Report", "Steering Committee Report"],
+            key="report_type"
+        )
         with st.form("report_form"):
-            report_type = st.selectbox("Report type", REPORT_TYPES)
-            reporting_period = st.text_input("Reporting period", value=f"{date.today().strftime('%d %b %Y')} (current reporting cycle)")
-            progress = st.slider("Reported completion (%)", 0, 100, int(project["progress"]))
-            health = st.selectbox("Overall RAG status", ["Green", "Amber", "Red"], index=["Green", "Amber", "Red"].index(project["health"]))
-            accomplishments = st.text_area("Progress and accomplishments", placeholder="Completed deliverables, workshops, approvals and evidence...")
-            milestone_update = st.text_area("Milestone / schedule update", placeholder="Milestones achieved, forecast dates, variance against baseline...")
-            priorities = st.text_area("Priorities for next period", placeholder="Upcoming activities, owners and target dates...")
-            blockers = st.text_area("Risks, issues and blockers", placeholder="Current delivery constraints, impacts and mitigation...")
-            decisions = st.text_area("Decisions / leadership support required", placeholder="Decision required, decision owner and required-by date...")
-            context = st.text_area("Additional context (optional)", placeholder="Budget, resource, scope or client context. Only enter verified information.")
-            create = st.form_submit_button("✨ Generate AI report", type="primary")
-        if create:
-            update_project(project["id"], progress=progress, health=health)
-            refreshed_project = get_project(project["id"])
-            with st.spinner("Generating your report with the configured AI provider..."):
-                try:
-                    report, report_note = generate_project_report(
-                        refreshed_project, report_type, reporting_period, progress, health,
-                        accomplishments, priorities, blockers, decisions, milestone_update, context
-                    )
-                    report_id = save_report(project["id"], report_type, reporting_period, report)
-                    st.session_state["latest_report_content"] = report
-                    st.session_state.pop("editable_report_content", None)
-                    st.session_state["latest_report_id"] = report_id
-                    st.session_state["latest_report_note"] = report_note
-                    st.session_state["latest_report_type"] = report_type
-                    st.success(f"Report #{report_id} generated and saved for review.")
-                except Exception as exc:
-                    st.error(f"Report generation failed: {exc}")
-                    st.caption("Check OPENAI_API_KEY, OPENAI_MODEL, API billing/access and network connectivity. Your project data has not been deleted.")
+            st.subheader("Project status")
+            c1, c2 = st.columns(2)
+            with c1:
+                progress = st.slider("Actual completion (%)", 0, 100, int(project["progress"]))
+                planned_progress = st.slider("Planned completion (%)", 0, 100, int(project["progress"]))
+            with c2:
+                health = st.selectbox("Overall RAG status", ["Green","Amber","Red"],
+                                      index=["Green","Amber","Red"].index(project["health"]))
+            accomplishments = st.text_area("Accomplishments this period", placeholder="Completed process workshops; signed off solution blueprint...")
+            next_steps = st.text_area("Next period priorities", placeholder="Complete configuration; prepare integration testing...")
+            blockers = st.text_area("Key blockers / decisions required", placeholder="Pending data owner confirmation...")
 
-        if st.session_state.get("latest_report_content"):
             st.divider()
-            st.subheader("Report preview and approval")
-            st.caption(st.session_state.get("latest_report_note", "Draft report"))
-            with st.expander("Edit report before approval", expanded=False):
-                edited_report = st.text_area("Report content (Markdown)", value=st.session_state["latest_report_content"], height=360, key="editable_report_content")
-                if st.button("Save report edits", type="secondary"):
-                    update_report_content(st.session_state["latest_report_id"], edited_report)
-                    st.session_state["latest_report_content"] = edited_report
-                    st.success("Edits saved. The report is back in Pending review status.")
-                    st.rerun()
-            st.markdown(st.session_state["latest_report_content"])
-            report_bytes = st.session_state["latest_report_content"].encode("utf-8")
-            safe_project = "".join(ch.lower() if ch.isalnum() else "_" for ch in project["name"]).strip("_") or "project"
-            safe_type = "".join(ch.lower() if ch.isalnum() else "_" for ch in st.session_state.get("latest_report_type", "report")).strip("_")
-            d1, d2, d3 = st.columns(3)
-            d1.download_button("Download Markdown", report_bytes, file_name=f"{safe_project}_{safe_type}.md", mime="text/markdown", use_container_width=True)
-            d2.download_button("Download PDF", markdown_to_pdf(st.session_state["latest_report_content"]), file_name=f"{safe_project}_{safe_type}.pdf", mime="application/pdf", use_container_width=True)
-            d3.download_button("Download Word", markdown_to_docx(st.session_state["latest_report_content"]), file_name=f"{safe_project}_{safe_type}.docx", mime="application/vnd.openxmlformats-officedocument.wordprocessingml.document", use_container_width=True)
-            current_id = st.session_state.get("latest_report_id")
-            review_col1, review_col2 = st.columns(2)
-            if review_col1.button("Approve report", type="primary", disabled=not current_id):
-                update_report_status(current_id, "Approved")
-                st.success("Report approved. Downloads remain available above.")
-            if review_col2.button("Reject draft", disabled=not current_id):
-                update_report_status(current_id, "Rejected")
-                st.warning("Report marked as rejected. You can generate a revised version.")
+            st.subheader("Chart data (enter actual counts)")
+            st.caption("These values are supplied by you. Leave at zero if the information is not available; charts with no data will be omitted.")
+            st.markdown("**Task status**")
+            t1, t2, t3 = st.columns(3)
+            tasks_completed = t1.number_input("Completed tasks", min_value=0, value=0, step=1)
+            tasks_in_progress = t2.number_input("In-progress tasks", min_value=0, value=0, step=1)
+            tasks_pending = t3.number_input("Pending tasks", min_value=0, value=0, step=1)
+            st.markdown("**Open RAID items**")
+            r1, r2, r3 = st.columns(3)
+            raid_risks = r1.number_input("Open risks", min_value=0, value=0, step=1)
+            raid_issues = r2.number_input("Open issues", min_value=0, value=0, step=1)
+            raid_dependencies = r3.number_input("Open dependencies", min_value=0, value=0, step=1)
+            create = st.form_submit_button("Generate colourful AI report", type="primary")
 
-        st.divider()
-        st.subheader("Report history")
-        history = list_reports(project["id"])
-        if history:
-            history_df = pd.DataFrame([{ "ID": r["id"], "Report": r["report_type"], "Period": r["reporting_period"], "Status": r["status"], "Created": r["created_at"] } for r in history])
-            st.dataframe(history_df, use_container_width=True, hide_index=True)
-            selected_history = st.selectbox("View a saved report", [r["id"] for r in history], format_func=lambda rid: next(f"#{r['id']} · {r['report_type']} · {r['status']}" for r in history if r["id"] == rid))
-            selected_record = next(r for r in history if r["id"] == selected_history)
-            with st.expander("Open saved report", expanded=False):
-                st.markdown(selected_record["content"])
-                safe_name = f"report_{selected_record['id']}"
-                x, y = st.columns(2)
-                x.download_button("Download saved PDF", markdown_to_pdf(selected_record["content"]), file_name=f"{safe_name}.pdf", mime="application/pdf", key=f"pdf_{selected_record['id']}")
-                y.download_button("Download saved Word", markdown_to_docx(selected_record["content"]), file_name=f"{safe_name}.docx", mime="application/vnd.openxmlformats-officedocument.wordprocessingml.document", key=f"docx_{selected_record['id']}")
-        else:
-            st.caption("No reports have been generated for this project yet.")
+        if create:
+            chart_data = {
+                "planned_progress": int(planned_progress),
+                "actual_progress": int(progress),
+                "tasks_completed": int(tasks_completed),
+                "tasks_in_progress": int(tasks_in_progress),
+                "tasks_pending": int(tasks_pending),
+                "raid_risks": int(raid_risks),
+                "raid_issues": int(raid_issues),
+                "raid_dependencies": int(raid_dependencies),
+            }
+            update_project(project["id"], progress=progress, health=health)
+            with st.spinner(f"Generating {report_type} with {active_provider()}..."):
+                report = build_status_report(project, progress, health, accomplishments, next_steps, blockers, report_type)
+            st.session_state["latest_deliverypilot_report"] = report
+            st.session_state["latest_deliverypilot_report_type"] = report_type
+            st.session_state["latest_deliverypilot_project"] = project["name"]
+            st.session_state["latest_deliverypilot_chart_data"] = chart_data
+
+        report = st.session_state.get("latest_deliverypilot_report")
+        if report and st.session_state.get("latest_deliverypilot_project") == project["name"]:
+            saved_type = st.session_state.get("latest_deliverypilot_report_type", report_type)
+            chart_data = st.session_state.get("latest_deliverypilot_chart_data", {})
+            st.divider()
+            st.subheader("Report preview – review before distribution")
+            charts = build_report_charts(chart_data)
+            if charts:
+                st.subheader("Project dashboard")
+                st.image(charts["progress"], use_container_width=True)
+                c_tasks, c_raid = st.columns(2)
+                if "tasks" in charts:
+                    c_tasks.image(charts["tasks"], caption="Task status distribution", use_container_width=True)
+                else:
+                    c_tasks.info("Enter task counts to display the task status pie chart.")
+                if "raid" in charts:
+                    c_raid.image(charts["raid"], caption="Open RAID distribution", use_container_width=True)
+                else:
+                    c_raid.info("Enter RAID counts to display the RAID pie chart.")
+            else:
+                st.info("Enter task or RAID counts in the form to add distribution pie charts to the report.")
+            st.markdown(report)
+            safe_name = re.sub(r"[^a-zA-Z0-9_-]+", "_", project["name"].lower()).strip("_")
+            st.download_button("Download Markdown", data=report.encode("utf-8"),
+                               file_name=f"{safe_name}_{saved_type.lower().replace(' ', '_')}.md",
+                               mime="text/markdown", width="stretch")
+            col_pdf, col_docx = st.columns(2)
+            with col_pdf:
+                st.download_button("Download colourful PDF", data=report_to_pdf(report, saved_type, chart_data),
+                                   file_name=f"{safe_name}_{saved_type.lower().replace(' ', '_')}.pdf",
+                                   mime="application/pdf", width="stretch")
+            with col_docx:
+                st.download_button("Download Word report", data=report_to_docx(report, saved_type, chart_data),
+                                   file_name=f"{safe_name}_{saved_type.lower().replace(' ', '_')}.docx",
+                                   mime="application/vnd.openxmlformats-officedocument.wordprocessingml.document",
+                                   width="stretch")
     else:
         st.info("Create or select a project first.")

@@ -31,7 +31,7 @@ cp .env.example .env       # Windows: Copy-Item .env.example .env
 streamlit run app.py
 ```
 
-Open http://localhost:8501. The app runs in demo mode without an API key. To enable model-backed responses, add `OPENAI_API_KEY` and optionally `OPENAI_MODEL` to `.env`. Never commit `.env` or expose API keys in source control.
+Open http://localhost:8501. The app runs in demo mode without an API key. To enable model-backed responses with the free-tier Gemini API, create a key at https://aistudio.google.com/apikey and add `AI_PROVIDER=gemini`, `GEMINI_API_KEY` and optional `GEMINI_MODEL=gemini-3.8-flash` to the `.env` file in the same folder as `app.py`. Install dependencies with `pip install -r requirements.txt`. If `GEMINI_API_KEY` is present, Gemini is selected automatically. OpenAI remains an optional fallback when no Gemini key is configured. Free-tier quotas and model availability vary by account and region; review https://ai.google.dev/gemini-api/docs/pricing. Never commit `.env` or expose API keys in source control.
 
 ## Run with Docker
 
@@ -158,3 +158,29 @@ pytest -q
 ## License
 
 MIT. See [LICENSE](LICENSE).
+
+
+## Colourful executive reports
+
+The Executive Reporting workspace can now generate a chart-led report:
+- Planned versus actual completion bar chart
+- Task status pie chart (completed / in progress / pending)
+- Open RAID distribution pie chart (risks / issues / dependencies)
+- PDF and Word exports with embedded charts
+
+Enter the task and RAID counts in the report form. Charts are only generated from values entered by the project team; zero or unavailable counts are not fabricated. The progress comparison uses the planned and actual completion percentages entered in the form.
+
+Install the updated dependencies after extracting the project:
+
+```bash
+pip install -r requirements.txt
+streamlit run app.py
+```
+
+Configure Gemini in `.env` beside `app.py`:
+
+```env
+AI_PROVIDER=gemini
+GEMINI_API_KEY=your_google_ai_studio_key
+GEMINI_MODEL=gemini-3.8-flash
+```

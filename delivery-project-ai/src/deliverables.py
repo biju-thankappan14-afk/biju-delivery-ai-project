@@ -143,18 +143,26 @@ Table columns: ID, Type, Description, Category, Probability, Impact, Priority, M
 Do not claim these are confirmed facts. Mark them as draft hypotheses to validate. Include review cadence and escalation guidance."""
     return generate_text(prompt, "You are an experienced PMO risk and issue manager. Be specific, actionable and avoid false certainty.") or _fallback_raid(name, context, count)
 
-def build_status_report(project, progress, health, accomplishments, next_steps, blockers):
-    prompt = f"""Create a concise executive project status report in Markdown.
+def build_status_report(project, progress, health, accomplishments, next_steps, blockers, report_type="Weekly Status Report"):
+    report_guidance = {
+        "Weekly Status Report": "Focus on this week's delivery progress, completed work, immediate blockers, actions for the next week and decisions needed now.",
+        "Monthly Executive Report": "Focus on month-on-month performance where evidence is supplied, milestone progress, delivery outlook, KPI commentary, material changes, resource/budget concerns if supplied, and leadership recommendations. Clearly state when prior-month comparisons or budget data are unavailable.",
+        "Steering Committee Report": "Write for senior sponsors. Lead with decisions required, strategic delivery confidence, critical path, escalations, major risks, milestone outlook, and concise sponsor-level recommendations."
+    }.get(report_type, "Provide a balanced executive project status report.")
+    prompt = f"""Create a polished {report_type} in Markdown.
 Project: {project['name']}
 Client: {project['client']}
 Objective: {project['objective']}
+Start date: {project.get('start_date', 'Not provided')}
 Target end date: {project['end_date']}
 Progress: {progress}%
 RAG: {health}
 Accomplishments: {accomplishments}
 Next steps: {next_steps}
 Blockers/decisions: {blockers}
-Include overall status, progress narrative, accomplishments, upcoming priorities, RAID/escalations, decisions required and outlook. Do not invent data."""
+
+Report guidance: {report_guidance}
+Include a clear title, reporting context, executive summary, delivery status, progress, achievements, upcoming priorities, risks/blockers, decisions required and outlook as appropriate. Do not invent data, owners, dates, budgets, KPI values or historical comparisons. Explicitly label missing information as not provided."""
     fallback = f"""# Executive Project Status — {project['name']}
 
 **Reporting date:** Current reporting cycle  
