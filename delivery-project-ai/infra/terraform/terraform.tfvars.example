@@ -1,0 +1,7 @@
+aws_region   = "ap-south-1"
+project_name = "deliverypilot"
+environment  = "dev"
+desired_count = 1
+cpu           = 512
+memory        = 1024
+# Optional: provide through TF_VAR_openai_api_key rather than committing a key.

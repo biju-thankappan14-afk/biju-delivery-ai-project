@@ -1,0 +1,13 @@
+services:
+  deliverypilot:
+    build: .
+    image: deliverypilot-ai:local
+    ports:
+      - "8501:8501"
+    env_file:
+      - .env
+    volumes:
+      - deliverypilot-data:/app/data
+    restart: unless-stopped
+volumes:
+  deliverypilot-data:
