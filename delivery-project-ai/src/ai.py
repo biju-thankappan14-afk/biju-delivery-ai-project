@@ -2,9 +2,20 @@ import os
 import re
 from pathlib import Path
 
+def get_openai_api_key():
+    key = os.getenv("OPENAI_API_KEY", "").strip()
+    if key:
+        return key
+    try:
+        import streamlit as st
+        return str(st.secrets.get("OPENAI_API_KEY", "")).strip()
+    except Exception:
+        return ""
+
+
 def _openai_generate(prompt, system):
     from openai import OpenAI
-    client = OpenAI(api_key=os.getenv("OPENAI_API_KEY"))
+    client = OpenAI(api_key=get_openai_api_key())
     model = os.getenv("OPENAI_MODEL", "gpt-4.1-mini")
     response = client.chat.completions.create(
         model=model,
@@ -14,7 +25,7 @@ def _openai_generate(prompt, system):
     return response.choices[0].message.content
 
 def generate_text(prompt, system="You are a pragmatic management consultant and project delivery advisor."):
-    if os.getenv("OPENAI_API_KEY"):
+    if get_openai_api_key():
         try:
             return _openai_generate(prompt, system)
         except Exception as exc:

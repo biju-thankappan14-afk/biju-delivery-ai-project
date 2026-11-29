@@ -11,6 +11,10 @@ from dotenv import load_dotenv
 from src.db import init_db, list_projects, create_project, get_project, update_project
 from src.ai import generate_text, answer_from_documents, extract_text
 from src.deliverables import build_project_plan, build_raid, build_consulting_analysis, build_status_report
+from src.ai import get_openai_api_key
+from src.reporting import REPORT_TYPES, generate_project_report
+from src.report_exports import markdown_to_pdf, markdown_to_docx
+from src.db import save_report, list_reports, update_report_status, update_report_content
 
 load_dotenv()
 ROOT = Path(__file__).parent
@@ -32,7 +36,7 @@ st.markdown("""
 
 st.sidebar.title("🧭 DeliveryPilot AI")
 st.sidebar.caption("Consulting & Project Delivery Copilot")
-mode = "AI mode" if os.getenv("OPENAI_API_KEY") else "Demo mode"
+mode = "AI mode" if get_openai_api_key() else "Demo mode"
 st.sidebar.success(f"Running in {mode}")
 page = st.sidebar.radio("Workspace", [
     "Overview", "Projects", "Consulting Assistant", "Project Planner",
@@ -221,21 +225,86 @@ elif page == "RAID Manager":
         st.info("Create or select a project first.")
 
 elif page == "Executive Reporting":
-    st.title("📊 Executive Reporting")
+    st.title("📊 AI Executive Reporting")
+    st.caption("Generate weekly, monthly and steering committee reports from project facts, then review and approve before circulation.")
     project = project_selector("report_project")
     if project:
+        st.info("Reports use the selected project's saved details plus the reporting-period inputs below. Missing information is labelled rather than invented.")
         with st.form("report_form"):
-            progress = st.slider("Current completion (%)", 0, 100, int(project["progress"]))
-            health = st.selectbox("Overall RAG status", ["Green","Amber","Red"], index=["Green","Amber","Red"].index(project["health"]))
-            accomplishments = st.text_area("Accomplishments this period", placeholder="Completed process workshops; signed off solution blueprint...")
-            next_steps = st.text_area("Next period priorities", placeholder="Complete configuration; prepare integration testing...")
-            blockers = st.text_area("Key blockers / decisions required", placeholder="Pending data owner confirmation...")
-            create = st.form_submit_button("Generate executive status report", type="primary")
+            report_type = st.selectbox("Report type", REPORT_TYPES)
+            reporting_period = st.text_input("Reporting period", value=f"{date.today().strftime('%d %b %Y')} (current reporting cycle)")
+            progress = st.slider("Reported completion (%)", 0, 100, int(project["progress"]))
+            health = st.selectbox("Overall RAG status", ["Green", "Amber", "Red"], index=["Green", "Amber", "Red"].index(project["health"]))
+            accomplishments = st.text_area("Progress and accomplishments", placeholder="Completed deliverables, workshops, approvals and evidence...")
+            milestone_update = st.text_area("Milestone / schedule update", placeholder="Milestones achieved, forecast dates, variance against baseline...")
+            priorities = st.text_area("Priorities for next period", placeholder="Upcoming activities, owners and target dates...")
+            blockers = st.text_area("Risks, issues and blockers", placeholder="Current delivery constraints, impacts and mitigation...")
+            decisions = st.text_area("Decisions / leadership support required", placeholder="Decision required, decision owner and required-by date...")
+            context = st.text_area("Additional context (optional)", placeholder="Budget, resource, scope or client context. Only enter verified information.")
+            create = st.form_submit_button("✨ Generate AI report", type="primary")
         if create:
             update_project(project["id"], progress=progress, health=health)
-            with st.spinner("Preparing executive report..."):
-                report = build_status_report(project, progress, health, accomplishments, next_steps, blockers)
-            st.markdown(report)
-            show_download(report, f"{project['name'].lower().replace(' ','_')}_status_report.md")
+            refreshed_project = get_project(project["id"])
+            with st.spinner("Generating your report with the configured AI provider..."):
+                try:
+                    report, report_note = generate_project_report(
+                        refreshed_project, report_type, reporting_period, progress, health,
+                        accomplishments, priorities, blockers, decisions, milestone_update, context
+                    )
+                    report_id = save_report(project["id"], report_type, reporting_period, report)
+                    st.session_state["latest_report_content"] = report
+                    st.session_state.pop("editable_report_content", None)
+                    st.session_state["latest_report_id"] = report_id
+                    st.session_state["latest_report_note"] = report_note
+                    st.session_state["latest_report_type"] = report_type
+                    st.success(f"Report #{report_id} generated and saved for review.")
+                except Exception as exc:
+                    st.error(f"Report generation failed: {exc}")
+                    st.caption("Check OPENAI_API_KEY, OPENAI_MODEL, API billing/access and network connectivity. Your project data has not been deleted.")
+
+        if st.session_state.get("latest_report_content"):
+            st.divider()
+            st.subheader("Report preview and approval")
+            st.caption(st.session_state.get("latest_report_note", "Draft report"))
+            with st.expander("Edit report before approval", expanded=False):
+                edited_report = st.text_area("Report content (Markdown)", value=st.session_state["latest_report_content"], height=360, key="editable_report_content")
+                if st.button("Save report edits", type="secondary"):
+                    update_report_content(st.session_state["latest_report_id"], edited_report)
+                    st.session_state["latest_report_content"] = edited_report
+                    st.success("Edits saved. The report is back in Pending review status.")
+                    st.rerun()
+            st.markdown(st.session_state["latest_report_content"])
+            report_bytes = st.session_state["latest_report_content"].encode("utf-8")
+            safe_project = "".join(ch.lower() if ch.isalnum() else "_" for ch in project["name"]).strip("_") or "project"
+            safe_type = "".join(ch.lower() if ch.isalnum() else "_" for ch in st.session_state.get("latest_report_type", "report")).strip("_")
+            d1, d2, d3 = st.columns(3)
+            d1.download_button("Download Markdown", report_bytes, file_name=f"{safe_project}_{safe_type}.md", mime="text/markdown", use_container_width=True)
+            d2.download_button("Download PDF", markdown_to_pdf(st.session_state["latest_report_content"]), file_name=f"{safe_project}_{safe_type}.pdf", mime="application/pdf", use_container_width=True)
+            d3.download_button("Download Word", markdown_to_docx(st.session_state["latest_report_content"]), file_name=f"{safe_project}_{safe_type}.docx", mime="application/vnd.openxmlformats-officedocument.wordprocessingml.document", use_container_width=True)
+            current_id = st.session_state.get("latest_report_id")
+            review_col1, review_col2 = st.columns(2)
+            if review_col1.button("Approve report", type="primary", disabled=not current_id):
+                update_report_status(current_id, "Approved")
+                st.success("Report approved. Downloads remain available above.")
+            if review_col2.button("Reject draft", disabled=not current_id):
+                update_report_status(current_id, "Rejected")
+                st.warning("Report marked as rejected. You can generate a revised version.")
+
+        st.divider()
+        st.subheader("Report history")
+        history = list_reports(project["id"])
+        if history:
+            history_df = pd.DataFrame([{ "ID": r["id"], "Report": r["report_type"], "Period": r["reporting_period"], "Status": r["status"], "Created": r["created_at"] } for r in history])
+            st.dataframe(history_df, use_container_width=True, hide_index=True)
+            selected_history = st.selectbox("View a saved report", [r["id"] for r in history], format_func=lambda rid: next(f"#{r['id']} · {r['report_type']} · {r['status']}" for r in history if r["id"] == rid))
+            selected_record = next(r for r in history if r["id"] == selected_history)
+            with st.expander("Open saved report", expanded=False):
+                st.markdown(selected_record["content"])
+                safe_name = f"report_{selected_record['id']}"
+                x, y = st.columns(2)
+                x.download_button("Download saved PDF", markdown_to_pdf(selected_record["content"]), file_name=f"{safe_name}.pdf", mime="application/pdf", key=f"pdf_{selected_record['id']}")
+                y.download_button("Download saved Word", markdown_to_docx(selected_record["content"]), file_name=f"{safe_name}.docx", mime="application/vnd.openxmlformats-officedocument.wordprocessingml.document", key=f"docx_{selected_record['id']}")
+        else:
+            st.caption("No reports have been generated for this project yet.")
     else:
         st.info("Create or select a project first.")

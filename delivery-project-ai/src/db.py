@@ -62,3 +62,55 @@ def get_documents(project_id):
         return [dict(r) for r in con.execute(
             "SELECT filename,content FROM documents WHERE project_id=? ORDER BY id DESC", (project_id,)
         ).fetchall()]
+
+
+def save_report(project_id, report_type, reporting_period, content, status="Pending review"):
+    with connect() as con:
+        con.execute("""CREATE TABLE IF NOT EXISTS reports (
+            id INTEGER PRIMARY KEY AUTOINCREMENT,
+            project_id INTEGER NOT NULL,
+            report_type TEXT NOT NULL,
+            reporting_period TEXT,
+            content TEXT NOT NULL,
+            status TEXT NOT NULL DEFAULT 'Pending review',
+            created_at TEXT,
+            reviewed_at TEXT,
+            FOREIGN KEY(project_id) REFERENCES projects(id)
+        )""")
+        cur = con.execute(
+            "INSERT INTO reports(project_id,report_type,reporting_period,content,status,created_at) VALUES(?,?,?,?,?,?)",
+            (project_id, report_type, reporting_period, content, status, datetime.utcnow().isoformat())
+        )
+        return cur.lastrowid
+
+
+def list_reports(project_id):
+    with connect() as con:
+        con.execute("""CREATE TABLE IF NOT EXISTS reports (
+            id INTEGER PRIMARY KEY AUTOINCREMENT,
+            project_id INTEGER NOT NULL,
+            report_type TEXT NOT NULL,
+            reporting_period TEXT,
+            content TEXT NOT NULL,
+            status TEXT NOT NULL DEFAULT 'Pending review',
+            created_at TEXT,
+            reviewed_at TEXT,
+            FOREIGN KEY(project_id) REFERENCES projects(id)
+        )""")
+        return [dict(r) for r in con.execute(
+            "SELECT * FROM reports WHERE project_id=? ORDER BY id DESC", (project_id,)
+        ).fetchall()]
+
+
+def update_report_status(report_id, status):
+    if status not in {"Pending review", "Approved", "Rejected"}:
+        raise ValueError("Invalid report status")
+    with connect() as con:
+        con.execute("UPDATE reports SET status=?, reviewed_at=? WHERE id=?",
+                    (status, datetime.utcnow().isoformat(), report_id))
+
+
+def update_report_content(report_id, content):
+    with connect() as con:
+        con.execute("UPDATE reports SET content=?, status='Pending review', reviewed_at=NULL WHERE id=?",
+                    (content, report_id))
