@@ -1,4 +1,4 @@
-# DeliveryPilot AI — Consulting & Project Delivery Assistant - By Biju O Thankappan
+# DeliveryPilot AI — Consulting & Project Delivery Assistant
 
 A cloneable Python/Streamlit starter project for consulting analysis and project delivery management. It includes project tracking, consulting analysis, project planning, document Q&A, RAID management and executive reporting.
 
@@ -21,32 +21,15 @@ A cloneable Python/Streamlit starter project for consulting analysis and project
 Requirements: Python 3.11+.
 
 ```bash
-git clone https://github.com/biju-thankappan14-afk/biju-delivery-ai-project.git
-cd delivery-ai-project
+git clone https://github.com/YOUR_USERNAME/deliverypilot-ai.git
+cd deliverypilot-ai
 python -m venv .venv
+# macOS/Linux: source .venv/bin/activate
 # Windows PowerShell: .venv\\Scripts\\Activate.ps1
 pip install -r requirements.txt
 cp .env.example .env       # Windows: Copy-Item .env.example .env
 streamlit run app.py
 ```
-# Windows
-.venv\Scripts\activate
-
-# Install dependencies
-pip install -r requirements.txt
-
-# Start application
-streamlit run app.py
-
-# Powershell
-
-cd biju-thankappan14-afk/biju-delivery-ai-project
-
-python -m venv .venv
-
-.venv\Scripts\Activate.ps1
-
-pip install -r requirements.txt
 
 Open http://localhost:8501. The app runs in demo mode without an API key. To enable model-backed responses with the free-tier Gemini API, create a key at https://aistudio.google.com/apikey and add `AI_PROVIDER=gemini`, `GEMINI_API_KEY` and optional `GEMINI_MODEL=gemini-3.8-flash` to the `.env` file in the same folder as `app.py`. Install dependencies with `pip install -r requirements.txt`. If `GEMINI_API_KEY` is present, Gemini is selected automatically. OpenAI remains an optional fallback when no Gemini key is configured. Free-tier quotas and model availability vary by account and region; review https://ai.google.dev/gemini-api/docs/pricing. Never commit `.env` or expose API keys in source control.
 
@@ -59,6 +42,19 @@ docker compose up --build
 
 Open http://localhost:8501. Docker Compose mounts a named volume so local database/uploads survive container replacement.
 
+## Deploy to AWS with Terraform + GitHub Actions
+
+This starter provisions an Application Load Balancer, ECS Fargate service, ECR repository, CloudWatch logs, task/execution roles and a GitHub Actions OIDC deployment role. The example defaults to `ap-south-1` (Mumbai) and uses the account's **default VPC and its subnets**. Confirm your AWS account has a default VPC with at least two subnets in different Availability Zones before applying.
+
+### 1. Prerequisites
+
+- An AWS account with permissions to create VPC security groups, ALB, ECS, ECR, IAM, CloudWatch and (optionally) Secrets Manager resources.
+- AWS CLI configured locally (`aws configure` or an existing SSO profile).
+- Terraform >= 1.6 and Docker.
+- A GitHub repository containing this code.
+
+### 2. Configure Terraform
+
 ```bash
 cd infra/terraform
 cp terraform.tfvars.example terraform.tfvars
@@ -67,10 +63,10 @@ cp terraform.tfvars.example terraform.tfvars
 Edit `terraform.tfvars` and set your actual GitHub repository:
 
 ```hcl
-aws_region       = "us-east-1"
+aws_region       = "ap-south-1"
 project_name     = "deliverypilot"
 environment      = "dev"
-github_repository = "biju-thankappan14-afk/biju-delivery-ai-project"
+github_repository = "YOUR_GITHUB_USERNAME/deliverypilot-ai"
 ```
 
 Initialize, review and apply:
@@ -82,6 +78,10 @@ terraform validate
 terraform plan
 terraform apply
 ```
+
+The first apply creates the AWS service and IAM OIDC trust. The ECS service may show unhealthy tasks until the first image is pushed by the GitHub deployment workflow. This is expected on the initial bootstrap.
+
+Optional: enable OpenAI-backed AI in AWS by setting the key without putting it in a committed file:
 
 ```bash
 # macOS/Linux
@@ -102,7 +102,7 @@ Create repository secret:
 
 Create repository variable (optional; workflow defaults to Mumbai):
 
-- `AWS_REGION` = `us-east-1`
+- `AWS_REGION` = `ap-south-1`
 
 The Terraform role trust is restricted to the exact `OWNER/REPO` and `main` branch configured in `github_repository`. The workflow uses GitHub OIDC rather than permanent AWS access keys.
 
@@ -113,11 +113,13 @@ From the repository root:
 ```bash
 git init
 git add .
-git commit -m "AI project"
+git commit -m "Initial DeliveryPilot AI project"
 git branch -M main
-git remote add origin https://github.com/biju-thankappan14-afk/biju-delivery-ai-project.git
+git remote add origin https://github.com/YOUR_GITHUB_USERNAME/deliverypilot-ai.git
 git push -u origin main
 ```
+
+The `CI` workflow runs compile checks and smoke tests. The `Deploy to AWS ECS` workflow builds the Docker image, pushes it to ECR and forces a new ECS deployment. You can also start it manually from **Actions → Deploy to AWS ECS → Run workflow**.
 
 Get the public URL with:
 
@@ -134,6 +136,16 @@ When finished, remove the deployed resources to avoid ongoing AWS charges:
 cd infra/terraform
 terraform destroy
 ```
+
+## Important architecture and security notes
+
+- **Prototype, not production-ready.** Add authentication/authorization, TLS with ACM + HTTPS, WAF, rate limiting, backups, monitoring/alerts and a security review before real client use.
+- The Terraform example exposes the app over HTTP on port 80. Do not send confidential client information over this endpoint. Configure HTTPS before production.
+- The AWS example uses the default VPC and public subnets to keep the learning setup straightforward. A production deployment should use a dedicated VPC, private task subnets and controlled egress.
+- The app currently uses SQLite and local file storage. ECS task storage is ephemeral, so data/uploads can be lost when tasks are replaced. Use managed persistent storage/database (for example S3 for files and RDS for relational data) before relying on it.
+- Do not upload confidential or regulated client documents unless your organization has approved the data handling, retention and AI-provider configuration.
+- AI-generated analysis, project plans, RAID entries and status reports are drafts. A qualified project/consulting lead must validate them.
+- Terraform state may contain secrets. Keep state out of Git, restrict access and use an encrypted remote backend for shared environments.
 
 ## Development checks
 
@@ -172,3 +184,51 @@ AI_PROVIDER=gemini
 GEMINI_API_KEY=your_google_ai_studio_key
 GEMINI_MODEL=gemini-3.8-flash
 ```
+
+## Jira Cloud integration (read-only)
+
+DeliveryPilot AI includes a Jira Integration workspace for synchronising issues from a Jira Cloud project into the local SQLite database. The initial project key defaults to `EFR` and can be changed in the UI or with `JIRA_PROJECT_KEY`.
+
+Add these settings to the `.env` file beside `app.py`:
+
+```env
+JIRA_URL=https://yourcompany.atlassian.net
+ATLASSIAN_EMAIL=your.company.email@example.com
+ATLASSIAN_API_TOKEN=your_atlassian_api_token
+JIRA_PROJECT_KEY=EFR
+```
+
+Install dependencies and start the app:
+
+```powershell
+pip install -r requirements.txt
+streamlit run app.py
+```
+
+Open **Jira Integration**, test the connection, then click **Sync Jira issues**. The integration uses Jira Cloud's enhanced JQL search endpoint (`/rest/api/3/search/jql`) with continuation-token pagination and stores issue fields in `data/deliverypilot.db`. Repeated syncs update existing issue records rather than creating duplicates. It is read-only: it does not create, edit, transition, or delete Jira issues.
+
+Only synchronise projects and fields approved by your organisation. Keep `.env` out of source control and do not share API tokens.
+
+## Approval-gated Jira write integration (EFR)
+
+The Jira Integration workspace now supports approval-gated Jira Cloud write actions while using the existing EFR workflow:
+
+- Prepare Jira issue drafts (project, issue type, summary, description, due date and optional assignee).
+- Search users who are assignable in the selected Jira project.
+- Load the transitions currently available for an existing issue and queue one for approval.
+- Prepare an escalation comment and optional reassignment to an assignable manager.
+- Review, approve or reject pending changes in the local approval queue. Jira mutations occur only after **Approve & execute in Jira** is clicked.
+- Review recent approval outcomes. Approval execution is atomically claimed to reduce duplicate execution from repeated clicks.
+
+Set these values in `.env` (keep the file private and out of source control):
+
+```env
+JIRA_URL=https://yourcompany.atlassian.net
+ATLASSIAN_EMAIL=your.company.email@example.com
+ATLASSIAN_API_TOKEN=your_atlassian_api_token
+JIRA_PROJECT_KEY=EFR
+```
+
+The connected Jira account must have the relevant project permissions, including Browse Projects, Create Issues, Assign Issues, Transition Issues and Add Comments. The Jira REST API also enforces required fields, issue type availability, workflow conditions and project permissions. DeliveryPilot discovers issue types and available transitions from Jira rather than assuming a workflow configuration.
+
+**Operational safety:** This version does not run a background escalation scheduler or send emails. It provides approval-gated ticket creation, assignment, workflow transitions and escalation comments/reassignment. Configure and test with a non-production issue first, and obtain your Jira administrator's approval before enabling write access for company projects.

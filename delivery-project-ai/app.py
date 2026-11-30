@@ -44,7 +44,7 @@ if provider_name == "Google Gemini":
 elif provider_name == "OpenAI":
     st.sidebar.caption("OpenAI provider selected")
 page = st.sidebar.radio("Workspace", [
-    "Overview", "Projects", "Consulting Assistant", "Project Planner",
+    "Overview", "Projects", "Jira Integration", "Consulting Assistant", "Project Planner",
     "Document Intelligence", "RAID Manager", "Executive Reporting"
 ])
 st.sidebar.divider()
@@ -261,6 +261,245 @@ elif page == "Projects":
                             st.rerun()
     else:
         st.info("Create your first project to start using DeliveryPilot.")
+
+elif page == "Jira Integration":
+    st.title("🔗 Jira Integration – EFR Command Centre")
+    st.caption("Synchronise Jira data and prepare ticket, assignment, workflow and escalation changes for explicit approval before they are sent to Jira.")
+    from src.jira_integration import (
+        init_jira_storage, test_jira_connection, sync_jira_project,
+        get_jira_issues, jira_metrics
+    )
+    from src.jira_write import (
+        init_write_storage, get_issue_types, search_assignable_users,
+        get_issue_transitions, queue_action, list_approval_actions,
+        approve_action, reject_action
+    )
+    init_jira_storage()
+    init_write_storage()
+    default_key = os.getenv("JIRA_PROJECT_KEY", "EFR").strip().upper() or "EFR"
+    project_key = st.text_input("Jira project key", value=default_key, help="Your authorised Jira project, e.g. EFR").strip().upper()
+
+    c1, c2 = st.columns(2)
+    with c1:
+        if st.button("Test Jira connection", use_container_width=True):
+            try:
+                account = test_jira_connection()
+                st.success(f"Connected to Jira as {account.get('displayName', 'authorised user')}.")
+            except Exception as exc:
+                st.error(str(exc))
+    with c2:
+        if st.button("Sync Jira issues", type="primary", use_container_width=True, disabled=not project_key):
+            try:
+                with st.spinner(f"Synchronising all visible issues for {project_key}..."):
+                    count, sync_time = sync_jira_project(project_key)
+                st.success(f"Synchronisation complete: {count} Jira issues retrieved and saved.")
+                st.rerun()
+            except Exception as exc:
+                st.error(str(exc))
+
+    tab_dashboard, tab_create, tab_workflow, tab_approvals = st.tabs([
+        "📊 Dashboard", "➕ Create ticket", "🔀 Workflow & escalation", "✅ Approval queue"
+    ])
+
+    with tab_dashboard:
+        issues = get_jira_issues(project_key) if project_key else []
+        if issues:
+            metrics = jira_metrics(issues)
+            st.caption(f"Local synced records: {metrics['total']} · Last sync: {metrics['last_synced'] or 'Unknown'}")
+            m1, m2, m3, m4 = st.columns(4)
+            m1.metric("Total issues", metrics["total"])
+            m2.metric("Completed", metrics["done"])
+            m3.metric("Open", metrics["open"])
+            m4.metric("Overdue", metrics["overdue"])
+            st.progress(metrics["completion_pct"] / 100, text=f"Completion by Jira status category: {metrics['completion_pct']}%")
+            df = pd.DataFrame(issues)
+            left, right = st.columns(2)
+            with left:
+                st.subheader("Issue status")
+                st.bar_chart(df["status"].fillna("Unknown").value_counts())
+            with right:
+                st.subheader("Priority distribution")
+                st.bar_chart(df["priority"].fillna("Unprioritised").value_counts())
+            st.subheader("Overdue issues")
+            overdue_df = df[(df["due_date"].fillna("") != "") & (df["due_date"] < date.today().isoformat()) & (df["status_category"].str.lower() != "done")]
+            if overdue_df.empty:
+                st.success("No overdue issues with a due date were found in the synchronised data.")
+            else:
+                st.dataframe(overdue_df[["issue_key", "summary", "status", "priority", "assignee", "due_date", "jira_url"]],
+                             use_container_width=True, hide_index=True,
+                             column_config={"jira_url": st.column_config.LinkColumn("Jira issue")})
+            st.subheader("Jira issue register")
+            search = st.text_input("Filter by issue key, summary or assignee", key="jira_issue_filter")
+            filtered = df
+            if search:
+                mask = df[["issue_key", "summary", "assignee"]].fillna("").astype(str).apply(
+                    lambda col: col.str.contains(search, case=False, regex=False)
+                ).any(axis=1)
+                filtered = df[mask]
+            st.dataframe(filtered[["issue_key", "issue_type", "summary", "status", "priority", "assignee", "due_date", "updated", "jira_url"]],
+                         use_container_width=True, hide_index=True,
+                         column_config={"jira_url": st.column_config.LinkColumn("Open in Jira")})
+            st.download_button("Download filtered issues (CSV)", filtered.to_csv(index=False).encode("utf-8"),
+                               file_name=f"{project_key}_jira_issues.csv", mime="text/csv")
+        else:
+            st.info(f"No locally synchronised issues for {project_key or 'this project'}. Click **Sync Jira issues** to import them.")
+
+    # All write operations below are staged in the local approval queue first.
+    # Jira is mutated only when an authorised user clicks Approve in that queue.
+    with tab_create:
+        st.subheader("Prepare a Jira ticket")
+        st.info("This form creates a local draft only. Nothing is sent to Jira until the draft is explicitly approved in the Approval queue.")
+        try:
+            issue_types = get_issue_types(project_key) if project_key else []
+        except Exception as exc:
+            issue_types = []
+            st.warning(f"Could not load EFR issue types: {exc}. Ask your Jira administrator to check Create Issues permission.")
+        if not issue_types:
+            issue_types = [{"id": "", "name": "Task (enter an available issue type ID if required)"}]
+        type_labels = {f"{item['name']} · {item['id']}": item["id"] for item in issue_types}
+
+        assignee_query = st.text_input("Find an assignable Jira user (name or email)", key="create_assignee_query")
+        if st.button("Search assignable users", key="search_create_assignees"):
+            try:
+                st.session_state["create_assignee_results"] = search_assignable_users(project_key, assignee_query)
+            except Exception as exc:
+                st.error(str(exc))
+        create_users = st.session_state.get("create_assignee_results", [])
+        create_user_options = {f"{u['display_name']} · {u['account_id']}": u["account_id"] for u in create_users}
+        with st.form("jira_create_ticket_form"):
+            selected_type = st.selectbox("Issue type", list(type_labels.keys()))
+            summary = st.text_input("Summary", max_chars=255)
+            description = st.text_area("Description", height=130)
+            due_date_value = st.date_input("Due date", value=None)
+            assignee_label = st.selectbox("Assignee (optional)", ["Unassigned"] + list(create_user_options.keys()))
+            submitted = st.form_submit_button("Save ticket draft for approval", type="primary")
+        if submitted:
+            if not project_key:
+                st.error("Enter a Jira project key.")
+            elif not summary.strip():
+                st.error("Ticket summary is required.")
+            elif not type_labels[selected_type]:
+                st.error("Could not determine the Jira issue type ID. Check Create Issue metadata and permissions.")
+            else:
+                try:
+                    selected_account = create_user_options.get(assignee_label, "")
+                    payload = {
+                        "project_key": project_key,
+                        "issue_type_id": type_labels[selected_type],
+                        "issue_type_name": selected_type,
+                        "summary": summary.strip(),
+                        "description": description.strip(),
+                        "due_date": due_date_value.isoformat() if due_date_value else "",
+                        "assignee_account_id": selected_account,
+                        "assignee_name": assignee_label if selected_account else "Unassigned",
+                    }
+                    request_id = queue_action("create_issue", project_key, payload)
+                    st.success(f"Ticket draft #{request_id} saved. Review and approve it in the Approval queue.")
+                except Exception as exc:
+                    st.error(str(exc))
+
+    with tab_workflow:
+        st.subheader("Use the existing EFR Jira workflow")
+        st.caption("Available transitions are loaded from each issue. DeliveryPilot does not invent statuses or change Jira workflow configuration.")
+        transition_issue_key = st.text_input("Existing Jira issue key", key="transition_issue_key", placeholder="EFR-123")
+        if st.button("Load available workflow transitions", key="load_transitions"):
+            try:
+                transitions = get_issue_transitions(transition_issue_key.strip().upper())
+                st.session_state["loaded_jira_transitions"] = transitions
+                st.session_state["loaded_jira_transition_issue"] = transition_issue_key.strip().upper()
+                if transitions:
+                    st.success(f"Loaded {len(transitions)} transition(s) available for {transition_issue_key.upper()}.")
+                else:
+                    st.warning("No transitions are currently available for this issue and account.")
+            except Exception as exc:
+                st.error(str(exc))
+        transitions = st.session_state.get("loaded_jira_transitions", [])
+        if transitions and st.session_state.get("loaded_jira_transition_issue") == transition_issue_key.strip().upper():
+            transition_options = {f"{t['name']} → {t['to_status']}": t["id"] for t in transitions}
+            chosen_transition = st.selectbox("Select an existing Jira transition", list(transition_options.keys()), key="chosen_jira_transition")
+            if st.button("Save workflow change for approval", key="queue_transition", type="primary"):
+                request_id = queue_action("transition", project_key, {"transition_id": transition_options[chosen_transition], "transition_name": chosen_transition}, transition_issue_key.strip().upper())
+                st.success(f"Workflow change draft #{request_id} saved for approval.")
+
+        st.divider()
+        st.subheader("Prepare an escalation")
+        st.caption("An approved escalation adds a comment to the Jira issue and can reassign it to the selected manager.")
+        escalation_issue = st.text_input("Issue to escalate", key="escalation_issue", placeholder="EFR-123")
+        manager_query = st.text_input("Find project/programme manager", key="manager_query")
+        if st.button("Search escalation recipient", key="search_managers"):
+            try:
+                st.session_state["escalation_users"] = search_assignable_users(project_key, manager_query)
+            except Exception as exc:
+                st.error(str(exc))
+        escalation_users = st.session_state.get("escalation_users", [])
+        manager_options = {f"{u['display_name']} · {u['account_id']}": u["account_id"] for u in escalation_users}
+        with st.form("jira_escalation_form"):
+            escalation_comment = st.text_area("Escalation comment", value="This action requires project management attention. Please review the blocker, confirm ownership and provide a recovery date.")
+            manager_label = st.selectbox("Reassign to manager (optional)", ["Keep current assignee"] + list(manager_options.keys()))
+            escalation_submit = st.form_submit_button("Save escalation for approval", type="primary")
+        if escalation_submit:
+            if not escalation_issue.strip() or not escalation_comment.strip():
+                st.error("Enter an issue key and an escalation comment.")
+            else:
+                payload = {"comment": escalation_comment.strip(), "assignee_account_id": manager_options.get(manager_label, ""), "assignee_name": manager_label}
+                request_id = queue_action("escalation", project_key, payload, escalation_issue.strip().upper())
+                st.success(f"Escalation draft #{request_id} saved. It will not be posted until approved.")
+
+    with tab_approvals:
+        st.subheader("Pending Jira changes")
+        st.warning("Approving a request performs a real write operation in Jira. Check the project, issue, assignee and transition before approval.")
+        pending = list_approval_actions("Pending approval")
+        if not pending:
+            st.info("There are no pending Jira changes.")
+        for item in pending:
+            payload = item["payload"]
+            title_map = {"create_issue": "Create Jira ticket", "transition": "Workflow transition", "escalation": "Escalation"}
+            with st.container(border=True):
+                st.markdown(f"**#{item['id']} · {title_map.get(item['action_type'], item['action_type'])} · {item['project_key']}**")
+                if item.get("issue_key"):
+                    st.write(f"Issue: **{item['issue_key']}**")
+                if item["action_type"] == "create_issue":
+                    st.write(f"**{payload.get('summary')}**")
+                    st.caption(f"Type: {payload.get('issue_type_name')} · Assignee: {payload.get('assignee_name')} · Due: {payload.get('due_date') or 'Not set'}")
+                    if payload.get("description"):
+                        st.write(payload["description"])
+                elif item["action_type"] == "transition":
+                    st.write(f"Requested transition: **{payload.get('transition_name')}**")
+                else:
+                    st.write(payload.get("comment", ""))
+                    st.caption(f"Proposed assignee: {payload.get('assignee_name', 'Keep current assignee')}")
+                approve_col, reject_col = st.columns(2)
+                with approve_col:
+                    if st.button("Approve & execute in Jira", key=f"approve_jira_{item['id']}", type="primary"):
+                        try:
+                            with st.spinner("Applying approved change in Jira..."):
+                                result = approve_action(item["id"])
+                            if result.get("issue_url"):
+                                st.success(f"Jira issue created: {result['issue_key']}")
+                                st.link_button("Open created Jira issue", result["issue_url"])
+                            else:
+                                st.success("Approved Jira change completed.")
+                            if result.get("assignment_warning"):
+                                st.warning(f"Jira change succeeded, but assignment needs attention: {result['assignment_warning']}")
+                            st.rerun()
+                        except Exception as exc:
+                            st.error(f"Jira operation failed: {exc}")
+                with reject_col:
+                    if st.button("Reject draft", key=f"reject_jira_{item['id']}"):
+                        reject_action(item["id"])
+                        st.info("Draft rejected. No Jira change was made.")
+                        st.rerun()
+        with st.expander("Recent approval history"):
+            history = list_approval_actions(None)
+            history = [h for h in history if h["status"] != "Pending approval"]
+            if history:
+                st.dataframe(pd.DataFrame([{
+                    "Request": h["id"], "Action": h["action_type"], "Project": h["project_key"],
+                    "Issue": h["issue_key"], "Status": h["status"], "Created": h["created_at"],
+                    "Decided": h["decided_at"]
+                } for h in history]), use_container_width=True, hide_index=True)
+            else:
+                st.caption("No completed or rejected requests yet.")
 
 elif page == "Consulting Assistant":
     st.title("💡 Consulting Assistant")
