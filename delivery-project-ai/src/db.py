@@ -25,6 +25,14 @@ def init_db():
             content TEXT NOT NULL, created_at TEXT,
             FOREIGN KEY(project_id) REFERENCES projects(id)
         )""")
+        con.execute("""CREATE TABLE IF NOT EXISTS meeting_requests (
+            id INTEGER PRIMARY KEY AUTOINCREMENT,
+            provider TEXT NOT NULL, organizer TEXT NOT NULL, title TEXT NOT NULL,
+            agenda TEXT, attendees TEXT NOT NULL, room_email TEXT,
+            start_iso TEXT NOT NULL, end_iso TEXT NOT NULL, timezone_name TEXT NOT NULL,
+            status TEXT NOT NULL DEFAULT 'Pending approval', external_event_id TEXT,
+            external_event_link TEXT, created_at TEXT NOT NULL, updated_at TEXT NOT NULL
+        )""")
 
 def create_project(name, client, objective, start_date, end_date):
     with connect() as con:
@@ -62,3 +70,28 @@ def get_documents(project_id):
         return [dict(r) for r in con.execute(
             "SELECT filename,content FROM documents WHERE project_id=? ORDER BY id DESC", (project_id,)
         ).fetchall()]
+
+
+def create_meeting_request(provider, organizer, title, agenda, attendees, room_email, start_iso, end_iso, timezone_name):
+    now = datetime.utcnow().isoformat()
+    with connect() as con:
+        cur = con.execute("""INSERT INTO meeting_requests
+            (provider,organizer,title,agenda,attendees,room_email,start_iso,end_iso,timezone_name,status,created_at,updated_at)
+            VALUES(?,?,?,?,?,?,?,?,?,'Pending approval',?,?)""",
+            (provider, organizer, title, agenda, attendees, room_email, start_iso, end_iso, timezone_name, now, now))
+        return cur.lastrowid
+
+
+def list_meeting_requests():
+    with connect() as con:
+        return [dict(r) for r in con.execute("SELECT * FROM meeting_requests ORDER BY id DESC").fetchall()]
+
+
+def update_meeting_request(meeting_id, **kwargs):
+    allowed = {k: v for k, v in kwargs.items() if k in {'status','external_event_id','external_event_link'}}
+    if not allowed:
+        return
+    allowed['updated_at'] = datetime.utcnow().isoformat()
+    clause = ', '.join(f"{k}=?" for k in allowed)
+    with connect() as con:
+        con.execute(f"UPDATE meeting_requests SET {clause} WHERE id=?", (*allowed.values(), meeting_id))

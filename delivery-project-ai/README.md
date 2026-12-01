@@ -338,3 +338,31 @@ Streamlit Community Cloud will rebuild the app from the updated main branch. The
 - The weekly status email is a plain-text summary. It does not attach a PDF in this phase.
 - The Streamlit approval queue and local SQLite data are not a production-grade multi-user approval store. For team-wide approvals and durable audit history, move approval/notification records to PostgreSQL or another managed database and add user authentication/roles before company-wide use.
 - Obtain company approval before authorising Gmail API access, sending external notifications, or processing confidential Jira content. Test with your own address and a non-production project first.
+
+
+## Phase 3: Hybrid meeting and room booking
+
+The **Meeting & Room Booking** workspace adds approval-gated event creation for both Google Calendar and Microsoft 365. The organiser selects the platform that owns the organiser calendar and room resource, enters attendee email addresses, and saves a request. The organiser can check availability and must explicitly approve before the app creates the calendar event and sends invitations. A room resource email can be added as a resource attendee.
+
+### Google Calendar setup
+1. Enable the Google Calendar API in the Google Cloud project.
+2. Create OAuth credentials and issue a refresh token with `https://www.googleapis.com/auth/calendar` scope.
+3. Set `GOOGLE_CLIENT_ID`, `GOOGLE_CLIENT_SECRET`, `GOOGLE_REFRESH_TOKEN`, and optionally `GOOGLE_CALENDAR_ID` in `.env` or Streamlit Secrets.
+4. Ensure the organiser account can invite the room resource and attendees.
+
+### Microsoft 365 setup
+1. Register an application in Microsoft Entra ID.
+2. Configure tenant ID, client ID and client secret as `MS_TENANT_ID`, `MS_CLIENT_ID`, and `MS_CLIENT_SECRET`.
+3. Ask the Entra administrator to approve the required Microsoft Graph application permissions, typically `Calendars.ReadWrite` and `Schedule.Read.All`, and restrict application access to approved mailboxes where possible.
+4. Set `MS_ORGANIZER_EMAIL` to a mailbox the app is authorised to manage.
+5. Ensure the meeting room exists as a room mailbox/resource in Exchange Online and that its booking policy permits the organiser to reserve it.
+
+### Hybrid calendar behaviour and limitations
+- A request is created against one organiser calendar provider at a time. Attendee addresses may belong to either platform; the event invitation is delivered through the selected provider.
+- The availability check queries calendars in the selected provider only. It cannot reliably query an attendee's other-platform calendar just because their email address is listed. For a fully accurate cross-platform free/busy view, your administrators must configure and validate Google/Microsoft calendar interoperability or provide delegated access to both systems and a directory mapping of each employee to their calendar provider.
+- Room booking is performed by inviting the room resource in the selected provider. The room must be configured and bookable in that platform.
+- Availability checks are advisory and can become stale before approval. The provider may reject a room booking if another user books it first or room policies deny it.
+- No invitation or booking is sent when a request is saved; the organiser must use **Approve & book meeting**.
+
+### Security
+Never commit `.env`, refresh tokens, client secrets or service credentials. Use Streamlit Secrets for deployment. Ask your IT administrator to apply least-privilege mailbox scoping and review calendar data privacy requirements before enabling production booking.

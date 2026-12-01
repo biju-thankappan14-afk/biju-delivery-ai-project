@@ -20,6 +20,8 @@ try:
         "AI_PROVIDER", "GEMINI_API_KEY", "GEMINI_MODEL", "OPENAI_API_KEY",
         "JIRA_URL", "ATLASSIAN_EMAIL", "ATLASSIAN_API_TOKEN", "JIRA_PROJECT_KEY",
         "GMAIL_CLIENT_ID", "GMAIL_CLIENT_SECRET", "GMAIL_REFRESH_TOKEN", "GMAIL_SENDER",
+        "GOOGLE_CLIENT_ID", "GOOGLE_CLIENT_SECRET", "GOOGLE_REFRESH_TOKEN", "GOOGLE_CALENDAR_ID",
+        "MS_TENANT_ID", "MS_CLIENT_ID", "MS_CLIENT_SECRET", "MS_ORGANIZER_EMAIL",
         "PROJECT_MANAGER_EMAIL", "JIRA_ASSIGNEE_EMAIL_MAP",
     ]:
         if _secret_name in st.secrets:
@@ -28,7 +30,7 @@ except Exception:
     # st.secrets may be absent in local environments.
     pass
 
-from src.db import init_db, list_projects, create_project, get_project, update_project
+from src.db import init_db, list_projects, create_project, get_project, update_project, create_meeting_request, list_meeting_requests, update_meeting_request
 from src.ai import generate_text, answer_from_documents, extract_text, active_provider
 from src.deliverables import build_project_plan, build_raid, build_consulting_analysis, build_status_report
 from src.reporting import build_report_charts
@@ -59,7 +61,7 @@ if provider_name == "Google Gemini":
 elif provider_name == "OpenAI":
     st.sidebar.caption("OpenAI provider selected")
 page = st.sidebar.radio("Workspace", [
-    "Overview", "Projects", "Jira Integration", "Email & Automation", "Consulting Assistant", "Project Planner",
+    "Overview", "Projects", "Jira Integration", "Email & Automation", "Meeting & Room Booking", "Consulting Assistant", "Project Planner",
     "Document Intelligence", "RAID Manager", "Executive Reporting"
 ])
 st.sidebar.divider()
@@ -614,6 +616,118 @@ elif page == "Email & Automation":
     st.divider()
     st.subheader("5. Scheduled automation")
     st.markdown("""The included GitHub Actions workflow runs the due-date reminder check every day at **09:00 India time** and sends the weekly project status email every Friday at **09:10 India time**. Configure the repository Actions secrets listed in README.md before enabling the workflow. The app itself does not need to remain open for these scheduled jobs.""")
+
+elif page == "Meeting & Room Booking":
+    st.title("📅 Meeting & Room Booking Assistant")
+    st.caption("Hybrid Google Calendar and Microsoft 365 integration with approval before invitations and room reservations.")
+    from src.meeting_service import (provider_configured, check_google_availability,
+        check_outlook_availability, create_google_event, create_outlook_event)
+    import json as _json
+    from datetime import datetime as _dt, timedelta as _td
+
+    st.info("Your company uses both calendar platforms. Select the platform that owns the organiser's calendar and room resource. Attendees can be cross-platform email addresses; availability checks are performed in the selected platform.")
+    with st.form("meeting_request_form"):
+        provider = st.selectbox("Calendar platform", ["Google Calendar", "Microsoft Outlook / 365"])
+        provider_key = "google" if provider == "Google Calendar" else "outlook"
+        organizer_default = os.getenv("GOOGLE_CALENDAR_ID", "primary") if provider_key == "google" else os.getenv("MS_ORGANIZER_EMAIL", "")
+        organizer = st.text_input("Organiser calendar / mailbox", value=organizer_default,
+            help="Google: primary or calendar ID. Outlook: organiser mailbox email address.")
+        title = st.text_input("Meeting title")
+        agenda = st.text_area("Agenda / description")
+        attendees_text = st.text_area("Employee email addresses", placeholder="person1@company.com, person2@company.com")
+        room_email = st.text_input("Meeting room resource email (optional)", help="Use the room's Google resource email or Microsoft 365 room mailbox.")
+        c1, c2 = st.columns(2)
+        with c1:
+            meeting_date = st.date_input("Meeting date", value=date.today())
+            start_time = st.time_input("Start time")
+        with c2:
+            duration = st.number_input("Duration (minutes)", min_value=15, max_value=480, value=60, step=15)
+            timezone_name = st.text_input("Time zone", value="Asia/Kolkata", help="Google accepts IANA zones such as Asia/Kolkata. Microsoft accepts Windows zones such as India Standard Time; common IANA zones are mapped automatically.")
+        save_draft = st.form_submit_button("Save meeting request for approval", type="primary")
+
+    if save_draft:
+        attendees = list(dict.fromkeys([x.strip() for x in attendees_text.replace(";", ",").split(",") if x.strip()]))
+        if not title.strip() or not organizer.strip() or not attendees:
+            st.error("Please enter a meeting title, organiser calendar/mailbox and at least one attendee.")
+        elif any("@" not in e for e in attendees) or (room_email and "@" not in room_email):
+            st.error("Please check the attendee and room email addresses.")
+        else:
+            start_dt = _dt.combine(meeting_date, start_time)
+            end_dt = start_dt + _td(minutes=int(duration))
+            meeting_id = create_meeting_request(provider_key, organizer.strip(), title.strip(), agenda,
+                _json.dumps(attendees), room_email.strip() or None, start_dt.isoformat(), end_dt.isoformat(), timezone_name.strip())
+            st.success(f"Meeting request #{meeting_id} saved. It will not be sent or booked until approved below.")
+
+    st.subheader("Calendar connection status")
+    g_ok = provider_configured("google")
+    m_ok = provider_configured("outlook")
+    c1, c2 = st.columns(2)
+    c1.metric("Google Calendar", "Configured" if g_ok else "Setup required")
+    c2.metric("Microsoft 365", "Configured" if m_ok else "Setup required")
+    with st.expander("Calendar integration setup"):
+        st.markdown("""
+**Google Calendar:** configure `GOOGLE_CLIENT_ID`, `GOOGLE_CLIENT_SECRET`, `GOOGLE_REFRESH_TOKEN` and optionally `GOOGLE_CALENDAR_ID`. The OAuth refresh token must be issued with `https://www.googleapis.com/auth/calendar` scope. Enable the Google Calendar API.
+
+**Microsoft 365:** configure `MS_TENANT_ID`, `MS_CLIENT_ID`, `MS_CLIENT_SECRET` and `MS_ORGANIZER_EMAIL`. An Entra ID administrator must grant the required Microsoft Graph application permissions (typically `Calendars.ReadWrite` and `Schedule.Read.All`, subject to your organisation's policy and mailbox scoping). For Outlook, use Windows time-zone names such as `India Standard Time`; common IANA names are mapped automatically.
+
+**Rooms:** enter the room's resource email / room mailbox. The room must already exist as a bookable resource in the corresponding calendar platform.
+
+Keep secrets in local `.env` or Streamlit Secrets; never commit them to Git.
+        """)
+
+    st.subheader("Pending approvals and meeting history")
+    requests = list_meeting_requests()
+    if not requests:
+        st.caption("No meeting requests have been created yet.")
+    for req in requests:
+        with st.container(border=True):
+            st.markdown(f"**#{req['id']} · {req['title']}** — `{req['status']}`")
+            st.caption(f"Platform: {req['provider'].title()} · Organiser: {req['organizer']} · {req['start_iso']} to {req['end_iso']} ({req['timezone_name']})")
+            attendee_list = _json.loads(req['attendees'])
+            st.write("Attendees: " + ", ".join(attendee_list))
+            if req.get('room_email'):
+                st.write("Room: " + req['room_email'])
+            if req.get('agenda'):
+                st.write(req['agenda'])
+            if req['status'] == 'Pending approval':
+                b1, b2 = st.columns(2)
+                with b1:
+                    if st.button("Check availability", key=f"check_meeting_{req['id']}"):
+                        try:
+                            check_emails = attendee_list + ([req['room_email']] if req.get('room_email') else [])
+                            if req['provider'] == 'google':
+                                result = check_google_availability(check_emails, req['start_iso'], req['end_iso'], req['timezone_name'])
+                            else:
+                                result = check_outlook_availability(req['organizer'], check_emails, req['start_iso'], req['end_iso'], req['timezone_name'])
+                            busy = {email: slots for email, slots in result.items() if slots}
+                            if busy:
+                                st.warning("Busy periods found: " + _json.dumps(busy, ensure_ascii=False))
+                            else:
+                                st.success("No busy periods returned for the requested attendees and room in the selected calendar platform.")
+                        except Exception as exc:
+                            st.error(f"Availability check failed: {exc}")
+                with b2:
+                    if st.button("Approve & book meeting", key=f"approve_meeting_{req['id']}", type="primary"):
+                        try:
+                            if req['provider'] == 'google':
+                                result = create_google_event(req['organizer'], req['title'], req['agenda'] or '',
+                                    req['start_iso'], req['end_iso'], req['timezone_name'], attendee_list, req.get('room_email'))
+                                event_id = result.get('id', '')
+                                event_link = result.get('htmlLink', '')
+                            else:
+                                result = create_outlook_event(req['organizer'], req['title'], req['agenda'] or '',
+                                    req['start_iso'], req['end_iso'], req['timezone_name'], attendee_list, req.get('room_email'))
+                                event_id = result.get('id', '')
+                                event_link = result.get('webLink', '')
+                            update_meeting_request(req['id'], status='Booked', external_event_id=event_id, external_event_link=event_link)
+                            st.success("Meeting event created and invitations sent. The room resource has been invited for booking.")
+                            if event_link:
+                                st.markdown(f"[Open calendar event]({event_link})")
+                            st.rerun()
+                        except Exception as exc:
+                            st.error(f"Booking failed: {exc}")
+            elif req.get('external_event_link'):
+                st.markdown(f"[Open calendar event]({req['external_event_link']})")
 
 elif page == "Consulting Assistant":
     st.title("💡 Consulting Assistant")
