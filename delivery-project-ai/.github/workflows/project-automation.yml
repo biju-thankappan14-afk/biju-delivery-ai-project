@@ -1,0 +1,49 @@
+name: DeliveryPilot scheduled project emails
+
+on:
+  schedule:
+    # Daily at 09:00 India time (03:30 UTC)
+    - cron: '30 3 * * *'
+    # Friday weekly report at 09:10 India time (03:40 UTC)
+    - cron: '40 3 * * 5'
+  workflow_dispatch:
+    inputs:
+      send_weekly_report:
+        description: Also send the weekly project status email
+        required: false
+        type: boolean
+        default: false
+
+permissions:
+  contents: read
+
+concurrency:
+  group: deliverypilot-project-automation
+  cancel-in-progress: false
+
+jobs:
+  reminders-and-report:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Check out repository
+        uses: actions/checkout@v4
+      - name: Set up Python
+        uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - name: Install dependencies
+        run: pip install -r requirements.txt
+      - name: Run reminders and optional weekly report
+        env:
+          JIRA_URL: ${{ secrets.JIRA_URL }}
+          ATLASSIAN_EMAIL: ${{ secrets.ATLASSIAN_EMAIL }}
+          ATLASSIAN_API_TOKEN: ${{ secrets.ATLASSIAN_API_TOKEN }}
+          JIRA_PROJECT_KEY: ${{ vars.JIRA_PROJECT_KEY || 'EFR' }}
+          JIRA_ASSIGNEE_EMAIL_MAP: ${{ secrets.JIRA_ASSIGNEE_EMAIL_MAP }}
+          GMAIL_CLIENT_ID: ${{ secrets.GMAIL_CLIENT_ID }}
+          GMAIL_CLIENT_SECRET: ${{ secrets.GMAIL_CLIENT_SECRET }}
+          GMAIL_REFRESH_TOKEN: ${{ secrets.GMAIL_REFRESH_TOKEN }}
+          GMAIL_SENDER: ${{ secrets.GMAIL_SENDER }}
+          PROJECT_MANAGER_EMAIL: ${{ secrets.PROJECT_MANAGER_EMAIL }}
+          SEND_WEEKLY_REPORT: ${{ (github.event_name == 'schedule' && github.event.schedule == '40 3 * * 5') || inputs.send_weekly_report }}
+        run: python scripts/run_scheduled_automation.py

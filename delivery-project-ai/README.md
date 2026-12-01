@@ -232,3 +232,109 @@ JIRA_PROJECT_KEY=EFR
 The connected Jira account must have the relevant project permissions, including Browse Projects, Create Issues, Assign Issues, Transition Issues and Add Comments. The Jira REST API also enforces required fields, issue type availability, workflow conditions and project permissions. DeliveryPilot discovers issue types and available transitions from Jira rather than assuming a workflow configuration.
 
 **Operational safety:** This version does not run a background escalation scheduler or send emails. It provides approval-gated ticket creation, assignment, workflow transitions and escalation comments/reassignment. Configure and test with a non-production issue first, and obtain your Jira administrator's approval before enabling write access for company projects.
+
+## Phase 2 — Gmail notifications, reminders and escalation approval
+
+This phase adds Gmail API sending with OAuth 2.0, a new **Email & Automation** workspace, a scheduled Jira due-date reminder worker, a weekly status email and approval-gated escalation emails.
+
+### Behaviour and safety
+
+- **Automatic reminders:** the scheduled worker checks the configured Jira project every day. It sends reminders for issues due in 3 days, due today and 1 day overdue. Done-category issues are ignored.
+- **Assignee email mapping:** Jira Cloud may not expose user email addresses to an integration account. Set `JIRA_ASSIGNEE_EMAIL_MAP` as a JSON object mapping Jira `accountId` values to approved email addresses. Users without a mapping are skipped; the worker does not guess addresses.
+- **Duplicate protection:** after a successful reminder, the worker adds a marker comment to the Jira issue. It checks issue comments before sending the same reminder window again. The Jira account therefore needs Browse Projects and Add Comments permissions.
+- **Escalations:** issues at least 3 days overdue appear in the Streamlit Email & Automation page. An authorised user must click **Approve and send escalation email**. Escalations are not automatically emailed.
+- **Weekly report:** a concise status summary is sent to `PROJECT_MANAGER_EMAIL` every Friday, in addition to the daily action digest. You can also send one manually from the app.
+- **Test mode:** use the Gmail test-email button with your own address before adding real recipients. The button sends only after you submit the form.
+
+### 1. Enable Gmail API and create OAuth credentials
+
+1. In Google Cloud Console, create/select a project and enable **Gmail API**.
+2. Configure the OAuth consent screen. If this is a company Google Workspace account, coordinate with the Workspace administrator and use an Internal audience where appropriate. For an External app in Testing status, Google may expire refresh tokens after 7 days; do not rely on that mode for unattended production automation.
+3. Create an OAuth Client ID with application type **Desktop app** and download the client JSON.
+4. Save the downloaded file as `credentials.json` in the project root temporarily. Do not commit it.
+5. Install dependencies and run locally:
+
+```powershell
+pip install -r requirements.txt
+python scripts/get_gmail_refresh_token.py
+```
+
+6. Complete Google's consent flow in the browser. The script prints the Client ID, Client Secret and Refresh Token. Store these securely; never paste them into source code or commit them.
+
+The app requests only the Gmail send scope: `https://www.googleapis.com/auth/gmail.send`.
+
+### 2. Configure local `.env`
+
+```env
+GMAIL_CLIENT_ID=your_oauth_client_id
+GMAIL_CLIENT_SECRET=your_oauth_client_secret
+GMAIL_REFRESH_TOKEN=your_oauth_refresh_token
+GMAIL_SENDER=me
+PROJECT_MANAGER_EMAIL=project.manager@example.com
+JIRA_ASSIGNEE_EMAIL_MAP={"jira-account-id-1":"owner1@example.com","jira-account-id-2":"owner2@example.com"}
+JIRA_PROJECT_KEY=EFR
+```
+
+The Jira account IDs are the immutable `accountId` values returned by Jira user search, not display names. Only map recipients who have agreed to receive project notifications.
+
+### 3. Configure Streamlit Community Cloud secrets
+
+Open the deployed app's **Manage app → Settings → Secrets** and add TOML values:
+
+```toml
+GMAIL_CLIENT_ID = "your_oauth_client_id"
+GMAIL_CLIENT_SECRET = "your_oauth_client_secret"
+GMAIL_REFRESH_TOKEN = "your_oauth_refresh_token"
+GMAIL_SENDER = "me"
+PROJECT_MANAGER_EMAIL = "project.manager@example.com"
+JIRA_ASSIGNEE_EMAIL_MAP = '{"jira-account-id-1":"owner1@example.com"}'
+JIRA_PROJECT_KEY = "EFR"
+JIRA_URL = "https://yourcompany.atlassian.net"
+ATLASSIAN_EMAIL = "your.company.email@example.com"
+ATLASSIAN_API_TOKEN = "your_atlassian_api_token"
+GEMINI_API_KEY = "your_gemini_key"
+GEMINI_MODEL = "gemini-3.8-flash"
+AI_PROVIDER = "gemini"
+```
+
+Use your real values. The code reads these Streamlit secrets into its runtime environment. Keep `.env`, `credentials.json` and any token files out of GitHub.
+
+### 4. Configure GitHub Actions scheduled automation
+
+The included `.github/workflows/project-automation.yml` runs daily at 09:00 India time (03:30 UTC) and on Fridays at 09:10 India time (03:40 UTC). GitHub Actions uses UTC cron schedules and scheduled jobs can start late during periods of high load.
+
+In GitHub repository **Settings → Secrets and variables → Actions**, add these repository secrets:
+
+- `JIRA_URL`
+- `ATLASSIAN_EMAIL`
+- `ATLASSIAN_API_TOKEN`
+- `JIRA_ASSIGNEE_EMAIL_MAP` (JSON accountId-to-email mapping)
+- `GMAIL_CLIENT_ID`
+- `GMAIL_CLIENT_SECRET`
+- `GMAIL_REFRESH_TOKEN`
+- `GMAIL_SENDER` (usually `me`)
+- `PROJECT_MANAGER_EMAIL`
+
+Add repository variable `JIRA_PROJECT_KEY` with value `EFR` (optional; EFR is the default). Ensure GitHub Actions is enabled for the repository. You can run the workflow manually from **Actions → DeliveryPilot scheduled project emails → Run workflow**. Set `send_weekly_report` to true only when you want the weekly report sent during a manual run.
+
+### 5. Deploy the updated application
+
+Commit and push the updated files to the same GitHub repository connected to Streamlit Community Cloud:
+
+```powershell
+git add .
+git commit -m "Add Gmail notifications and scheduled project automation"
+git push origin main
+```
+
+Streamlit Community Cloud will rebuild the app from the updated main branch. Then open **Email & Automation**, test Gmail, send a test message to yourself, and review overdue escalation candidates.
+
+### Operational limitations to understand
+
+- Streamlit Community Cloud is the dashboard host; it is not the scheduler. GitHub Actions runs the scheduled worker independently, even when the Streamlit page is closed.
+- The reminder worker reads Jira live, not the Streamlit app's local SQLite cache. This is intentional because Community Cloud's local filesystem is not a durable shared database for scheduled jobs.
+- Reminder deduplication markers are Jira comments, so the Jira account needs comment permission. Review the marker comment format with your Jira administrator.
+- The worker sends to mapped assignee addresses only. It never attempts to infer private email addresses from Jira display names.
+- The weekly status email is a plain-text summary. It does not attach a PDF in this phase.
+- The Streamlit approval queue and local SQLite data are not a production-grade multi-user approval store. For team-wide approvals and durable audit history, move approval/notification records to PostgreSQL or another managed database and add user authentication/roles before company-wide use.
+- Obtain company approval before authorising Gmail API access, sending external notifications, or processing confidential Jira content. Test with your own address and a non-production project first.

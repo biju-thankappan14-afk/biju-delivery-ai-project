@@ -13,6 +13,21 @@ from dotenv import load_dotenv
 ROOT = Path(__file__).resolve().parent
 load_dotenv(ROOT / ".env", override=True)
 
+# Streamlit Community Cloud secrets are exposed to modules through environment variables.
+# Local development continues to use the adjacent .env file.
+try:
+    for _secret_name in [
+        "AI_PROVIDER", "GEMINI_API_KEY", "GEMINI_MODEL", "OPENAI_API_KEY",
+        "JIRA_URL", "ATLASSIAN_EMAIL", "ATLASSIAN_API_TOKEN", "JIRA_PROJECT_KEY",
+        "GMAIL_CLIENT_ID", "GMAIL_CLIENT_SECRET", "GMAIL_REFRESH_TOKEN", "GMAIL_SENDER",
+        "PROJECT_MANAGER_EMAIL", "JIRA_ASSIGNEE_EMAIL_MAP",
+    ]:
+        if _secret_name in st.secrets:
+            os.environ[_secret_name] = str(st.secrets[_secret_name])
+except Exception:
+    # st.secrets may be absent in local environments.
+    pass
+
 from src.db import init_db, list_projects, create_project, get_project, update_project
 from src.ai import generate_text, answer_from_documents, extract_text, active_provider
 from src.deliverables import build_project_plan, build_raid, build_consulting_analysis, build_status_report
@@ -44,7 +59,7 @@ if provider_name == "Google Gemini":
 elif provider_name == "OpenAI":
     st.sidebar.caption("OpenAI provider selected")
 page = st.sidebar.radio("Workspace", [
-    "Overview", "Projects", "Jira Integration", "Consulting Assistant", "Project Planner",
+    "Overview", "Projects", "Jira Integration", "Email & Automation", "Consulting Assistant", "Project Planner",
     "Document Intelligence", "RAID Manager", "Executive Reporting"
 ])
 st.sidebar.divider()
@@ -500,6 +515,105 @@ elif page == "Jira Integration":
                 } for h in history]), use_container_width=True, hide_index=True)
             else:
                 st.caption("No completed or rejected requests yet.")
+
+
+elif page == "Email & Automation":
+    st.title("✉️ Email & Automation Centre")
+    st.caption("Gmail-powered automatic reminders, weekly project status emails and approval-gated escalation emails.")
+    from src.email_service import test_gmail_connection, send_email
+    from src.automation import send_weekly_project_status
+    from src.jira_integration import get_jira_issues
+
+    gmail_ready = all(os.getenv(k, "").strip() for k in [
+        "GMAIL_CLIENT_ID", "GMAIL_CLIENT_SECRET", "GMAIL_REFRESH_TOKEN"
+    ])
+    jira_ready = all(os.getenv(k, "").strip() for k in [
+        "JIRA_URL", "ATLASSIAN_EMAIL", "ATLASSIAN_API_TOKEN"
+    ])
+    manager_email = os.getenv("PROJECT_MANAGER_EMAIL", "").strip()
+    c1, c2, c3 = st.columns(3)
+    c1.metric("Gmail OAuth", "Configured" if gmail_ready else "Not configured")
+    c2.metric("Jira connection", "Configured" if jira_ready else "Not configured")
+    c3.metric("Project manager email", "Configured" if manager_email else "Missing")
+
+    st.subheader("1. Test Gmail connection")
+    if st.button("Test Gmail API connection", disabled=not gmail_ready):
+        try:
+            address = test_gmail_connection()
+            st.success(f"Gmail connected as {address}.")
+        except Exception as exc:
+            st.error(str(exc))
+    if not gmail_ready:
+        st.info("Configure GMAIL_CLIENT_ID, GMAIL_CLIENT_SECRET and GMAIL_REFRESH_TOKEN in Streamlit Cloud → App settings → Secrets. Follow the Gmail setup guide in README.md.")
+
+    st.divider()
+    st.subheader("2. Send a test email")
+    with st.form("deliverypilot_gmail_test_form"):
+        test_recipient = st.text_input("Send test email to", value=manager_email, placeholder="your.email@example.com")
+        test_subject = st.text_input("Subject", value="DeliveryPilot AI – Gmail integration test")
+        test_body = st.text_area("Message", value="This is a test email from DeliveryPilot AI. Gmail integration is working.")
+        test_send = st.form_submit_button("Send test email", type="primary", disabled=not gmail_ready)
+    if test_send:
+        try:
+            message_id = send_email(test_recipient, test_subject, test_body)
+            st.success(f"Test email sent. Gmail message ID: {message_id}")
+        except Exception as exc:
+            st.error(str(exc))
+
+    st.divider()
+    st.subheader("3. Approval-gated escalation email")
+    st.caption("Daily reminders are automated by the scheduled GitHub Actions worker. Escalation emails are only sent after you explicitly approve them here.")
+    project_key = st.text_input("Jira project for escalation review", value=os.getenv("JIRA_PROJECT_KEY", "EFR"), key="email_project_key").strip().upper()
+    issues = get_jira_issues(project_key) if project_key else []
+    today_text = date.today().isoformat()
+    overdue_rows = []
+    for issue in issues:
+        due_text = issue.get("due_date") or ""
+        if due_text and due_text < today_text and (issue.get("status_category") or "").lower() != "done":
+            try:
+                days_late = (date.today() - date.fromisoformat(due_text[:10])).days
+            except ValueError:
+                continue
+            if days_late >= 3:
+                overdue_rows.append({**issue, "days_overdue": days_late})
+    if overdue_rows:
+        st.dataframe(pd.DataFrame(overdue_rows)[["issue_key", "summary", "assignee", "status", "priority", "due_date", "days_overdue", "jira_url"]],
+                     use_container_width=True, hide_index=True,
+                     column_config={"jira_url": st.column_config.LinkColumn("Jira issue")})
+        option_map = {f"{r['issue_key']} · {r['summary']} ({r['days_overdue']} days overdue)": r for r in overdue_rows}
+        selected_label = st.selectbox("Select an overdue action to escalate", list(option_map.keys()))
+        selected_issue = option_map[selected_label]
+        escalation_to = st.text_input("Escalation recipient", value=manager_email)
+        escalation_note = st.text_area("Escalation note", value="This Jira action is at least three days overdue. Please review the delivery impact and agree the recovery action with the owner.")
+        if st.button("Approve and send escalation email", type="primary", disabled=not (gmail_ready and escalation_to.strip())):
+            try:
+                issue_url = selected_issue.get("jira_url", "")
+                body = (f"Hello,\n\nDeliveryPilot AI is escalating an overdue Jira action.\n\n"
+                        f"Project: {project_key}\nIssue: {selected_issue['issue_key']}\n"
+                        f"Summary: {selected_issue.get('summary', '')}\nOwner: {selected_issue.get('assignee', 'Unassigned')}\n"
+                        f"Status: {selected_issue.get('status', '')}\nPriority: {selected_issue.get('priority', '')}\n"
+                        f"Due date: {selected_issue.get('due_date', '')}\nDays overdue: {selected_issue['days_overdue']}\n"
+                        f"Jira: {issue_url}\n\n{escalation_note}\n\nRegards,\nDeliveryPilot AI")
+                message_id = send_email(escalation_to.strip(), f"Escalation: {selected_issue['issue_key']} is {selected_issue['days_overdue']} days overdue", body)
+                st.success(f"Approved escalation email sent. Gmail message ID: {message_id}")
+            except Exception as exc:
+                st.error(str(exc))
+    else:
+        st.success("No synchronised Jira issues are at least three days overdue for this project.")
+
+    st.divider()
+    st.subheader("4. Weekly project status email")
+    weekly_to = st.text_input("Weekly report recipient", value=manager_email, key="weekly_report_to")
+    if st.button("Generate and send weekly status email", disabled=not (gmail_ready and jira_ready and weekly_to.strip())):
+        try:
+            message_id = send_weekly_project_status(project_key, weekly_to.strip())
+            st.success(f"Weekly status email sent. Gmail message ID: {message_id}")
+        except Exception as exc:
+            st.error(str(exc))
+
+    st.divider()
+    st.subheader("5. Scheduled automation")
+    st.markdown("""The included GitHub Actions workflow runs the due-date reminder check every day at **09:00 India time** and sends the weekly project status email every Friday at **09:10 India time**. Configure the repository Actions secrets listed in README.md before enabling the workflow. The app itself does not need to remain open for these scheduled jobs.""")
 
 elif page == "Consulting Assistant":
     st.title("💡 Consulting Assistant")
