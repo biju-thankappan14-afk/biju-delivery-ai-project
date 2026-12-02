@@ -366,3 +366,40 @@ The **Meeting & Room Booking** workspace adds approval-gated event creation for 
 
 ### Security
 Never commit `.env`, refresh tokens, client secrets or service credentials. Use Streamlit Secrets for deployment. Ask your IT administrator to apply least-privilege mailbox scoping and review calendar data privacy requirements before enabling production booking.
+
+
+
+## Gmail SMTP configuration (Phase 3 SMTP build)
+
+This build sends application email through Gmail SMTP using a Google App Password.
+Gmail API OAuth variables (`GMAIL_CLIENT_ID`, `GMAIL_CLIENT_SECRET`, `GMAIL_REFRESH_TOKEN`)
+are not required for email sending in this build.
+
+Add these values to your local `.env` file:
+
+```env
+EMAIL_PROVIDER=smtp
+SMTP_HOST=smtp.gmail.com
+SMTP_PORT=587
+SMTP_USERNAME=your_gmail_address@gmail.com
+SMTP_PASSWORD=your_16_character_google_app_password
+SMTP_FROM_EMAIL=your_gmail_address@gmail.com
+PROJECT_MANAGER_EMAIL=manager@example.com
+```
+
+For Streamlit Community Cloud, add the same settings under **Manage app → Settings → Secrets**.
+Use TOML format:
+
+```toml
+EMAIL_PROVIDER = "smtp"
+SMTP_HOST = "smtp.gmail.com"
+SMTP_PORT = "587"
+SMTP_USERNAME = "your_gmail_address@gmail.com"
+SMTP_PASSWORD = "your_16_character_google_app_password"
+SMTP_FROM_EMAIL = "your_gmail_address@gmail.com"
+PROJECT_MANAGER_EMAIL = "manager@example.com"
+```
+
+Never commit `.env`, App Passwords, OAuth client secrets, or refresh tokens to GitHub.
+After changing Streamlit Cloud Secrets, reboot the app. The Email & Automation page
+should show **Gmail SMTP: Configured** when `SMTP_USERNAME` and `SMTP_PASSWORD` are present.

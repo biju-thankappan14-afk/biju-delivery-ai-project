@@ -20,6 +20,7 @@ try:
         "AI_PROVIDER", "GEMINI_API_KEY", "GEMINI_MODEL", "OPENAI_API_KEY",
         "JIRA_URL", "ATLASSIAN_EMAIL", "ATLASSIAN_API_TOKEN", "JIRA_PROJECT_KEY",
         "GMAIL_CLIENT_ID", "GMAIL_CLIENT_SECRET", "GMAIL_REFRESH_TOKEN", "GMAIL_SENDER",
+        "EMAIL_PROVIDER", "SMTP_HOST", "SMTP_PORT", "SMTP_USERNAME", "SMTP_PASSWORD", "SMTP_FROM_EMAIL",
         "GOOGLE_CLIENT_ID", "GOOGLE_CLIENT_SECRET", "GOOGLE_REFRESH_TOKEN", "GOOGLE_CALENDAR_ID",
         "MS_TENANT_ID", "MS_CLIENT_ID", "MS_CLIENT_SECRET", "MS_ORGANIZER_EMAIL",
         "PROJECT_MANAGER_EMAIL", "JIRA_ASSIGNEE_EMAIL_MAP",
@@ -522,31 +523,31 @@ elif page == "Jira Integration":
 elif page == "Email & Automation":
     st.title("✉️ Email & Automation Centre")
     st.caption("Gmail-powered automatic reminders, weekly project status emails and approval-gated escalation emails.")
-    from src.email_service import test_gmail_connection, send_email
+    from src.email_service import test_gmail_connection, send_email, email_is_configured
     from src.automation import send_weekly_project_status
     from src.jira_integration import get_jira_issues
 
-    gmail_ready = all(os.getenv(k, "").strip() for k in [
-        "GMAIL_CLIENT_ID", "GMAIL_CLIENT_SECRET", "GMAIL_REFRESH_TOKEN"
-    ])
+    # Email readiness is based on SMTP credentials. Gmail OAuth is not required
+    # for SMTP/App Password delivery.
+    email_ready = email_is_configured()
     jira_ready = all(os.getenv(k, "").strip() for k in [
         "JIRA_URL", "ATLASSIAN_EMAIL", "ATLASSIAN_API_TOKEN"
     ])
     manager_email = os.getenv("PROJECT_MANAGER_EMAIL", "").strip()
     c1, c2, c3 = st.columns(3)
-    c1.metric("Gmail OAuth", "Configured" if gmail_ready else "Not configured")
+    c1.metric("Gmail SMTP", "Configured" if email_ready else "Not configured")
     c2.metric("Jira connection", "Configured" if jira_ready else "Not configured")
     c3.metric("Project manager email", "Configured" if manager_email else "Missing")
 
     st.subheader("1. Test Gmail connection")
-    if st.button("Test Gmail API connection", disabled=not gmail_ready):
+    if st.button("Test Gmail SMTP connection", disabled=not email_ready):
         try:
             address = test_gmail_connection()
-            st.success(f"Gmail connected as {address}.")
+            st.success(f"Gmail SMTP authenticated as {address}.")
         except Exception as exc:
             st.error(str(exc))
-    if not gmail_ready:
-        st.info("Configure GMAIL_CLIENT_ID, GMAIL_CLIENT_SECRET and GMAIL_REFRESH_TOKEN in Streamlit Cloud → App settings → Secrets. Follow the Gmail setup guide in README.md.")
+    if not email_ready:
+        st.info("Configure SMTP_USERNAME and SMTP_PASSWORD (plus SMTP_HOST, SMTP_PORT and SMTP_FROM_EMAIL) in Streamlit Cloud → App settings → Secrets. Gmail OAuth credentials are not required for SMTP sending.")
 
     st.divider()
     st.subheader("2. Send a test email")
@@ -554,7 +555,7 @@ elif page == "Email & Automation":
         test_recipient = st.text_input("Send test email to", value=manager_email, placeholder="your.email@example.com")
         test_subject = st.text_input("Subject", value="DeliveryPilot AI – Gmail integration test")
         test_body = st.text_area("Message", value="This is a test email from DeliveryPilot AI. Gmail integration is working.")
-        test_send = st.form_submit_button("Send test email", type="primary", disabled=not gmail_ready)
+        test_send = st.form_submit_button("Send test email", type="primary", disabled=not email_ready)
     if test_send:
         try:
             message_id = send_email(test_recipient, test_subject, test_body)
@@ -587,7 +588,7 @@ elif page == "Email & Automation":
         selected_issue = option_map[selected_label]
         escalation_to = st.text_input("Escalation recipient", value=manager_email)
         escalation_note = st.text_area("Escalation note", value="This Jira action is at least three days overdue. Please review the delivery impact and agree the recovery action with the owner.")
-        if st.button("Approve and send escalation email", type="primary", disabled=not (gmail_ready and escalation_to.strip())):
+        if st.button("Approve and send escalation email", type="primary", disabled=not (email_ready and escalation_to.strip())):
             try:
                 issue_url = selected_issue.get("jira_url", "")
                 body = (f"Hello,\n\nDeliveryPilot AI is escalating an overdue Jira action.\n\n"
@@ -606,7 +607,7 @@ elif page == "Email & Automation":
     st.divider()
     st.subheader("4. Weekly project status email")
     weekly_to = st.text_input("Weekly report recipient", value=manager_email, key="weekly_report_to")
-    if st.button("Generate and send weekly status email", disabled=not (gmail_ready and jira_ready and weekly_to.strip())):
+    if st.button("Generate and send weekly status email", disabled=not (email_ready and jira_ready and weekly_to.strip())):
         try:
             message_id = send_weekly_project_status(project_key, weekly_to.strip())
             st.success(f"Weekly status email sent. Gmail message ID: {message_id}")
